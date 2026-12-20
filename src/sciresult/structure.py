@@ -465,9 +465,11 @@ def snapshot_label(value: object) -> LabelValue:
     if kind == "U":
         return _text_label(label_kind, str(scalar))
     if kind == "S":
-        return _text_label(label_kind, base64.b64encode(bytes(scalar)).decode("ascii"))
+        return _text_label(label_kind, base64.b64encode(bytes(scalar.item())).decode("ascii"))
     return LabelValue(
-        kind=label_kind, value=int(scalar.astype(np.int64)), dtype_unit=_temporal_unit(dtype)
+        kind=label_kind,
+        value=int(scalar.astype(np.int64).item()),
+        dtype_unit=_temporal_unit(dtype),
     )
 
 
