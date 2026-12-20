@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use sciresult in your research, please cite it as below."
+title: "sciresult: strict, coordinate-aware comparison of Xarray DataArrays"
+abstract: >-
+  sciresult compares two Xarray DataArray values and returns a deterministic,
+  bounded diagnostic report. It refuses alignment, broadcasting, and unit
+  conversion, requires tolerances to be stated explicitly, classifies nonfinite
+  values into their own categories, and names the worst-failing positions by
+  coordinate label and error ratio.
+type: software
+authors:
+  - given-names: Khaled
+    family-names: Tarchi
+    affiliation: "Université de Saïda, Algeria"
+    orcid: "https://orcid.org/0009-0008-5353-6921"
+    email: khaledTarchi@users.noreply.github.com
+license: MIT
+repository-code: "https://github.com/khaledTarchi/sciresult"
+url: "https://github.com/khaledTarchi/sciresult"
+version: 0.1.0
+date-released: 2026-10-04
+keywords:
+  - xarray
+  - numpy
+  - numerical reproducibility
+  - regression testing
+  - scientific computing
+  - Python

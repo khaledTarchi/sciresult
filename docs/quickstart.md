@@ -12,7 +12,7 @@ From a checkout, for development:
 $ pip install -e ".[test,dev]"
 ```
 
-Requires Python 3.11 or newer, NumPy 1.26 or newer, Xarray 2024.10.0 or newer.
+Requires Python 3.11 or newer, NumPy 2.0 or newer, Xarray 2025.1.2 or newer.
 
 To work against a checkout instead of the installed package, set
 `PYTHONPATH=src`. See [release.md](release.md).
@@ -86,9 +86,12 @@ element any more, so **no numerical scan happens and no counts are claimed**.
 `counts` is `None` rather than zero-filled, because "we did not look" and "we
 looked and found nothing" must not look the same.
 
-It is tempting to reach for `xr.testing.assert_allclose` here, which would
-happily align the two arrays and report success. That alignment is an assumption
-about your intent, and it is exactly the assumption this library refuses to make.
+It is tempting to reach for `xr.testing.assert_allclose` here. It would also
+report a mismatch, because by default it compares coordinates too, but it
+collapses every kind of difference into one `AssertionError`: it tells you that
+the two arrays are not close, not which positions disagree, by how much, or
+which NaN or infinity went where. `sciresult` refuses the same comparison and
+tells you exactly why.
 
 ## A numerical mismatch
 
@@ -148,6 +151,7 @@ status: different (numerical difference)
 actual: name=run_b dims=(time,) shape=(3,) dtype=<f8
 reference: name=run_a dims=(time,) shape=(3,) dtype=<f8
 options: rtol=1e-07 atol=1e-12 equal_nan=False max_examples=5
+relation: abs(actual - reference) <= atol + rtol * abs(reference) (reference-relative; not symmetric)
 ...
   example[1] finite_tolerance: flat_index=1 index=(1,) {time="2021.0"} actual=20.0 reference=20.5 ...
 ```

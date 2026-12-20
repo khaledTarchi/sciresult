@@ -26,9 +26,10 @@ jobs:
         dependencies: ["lowest", "highest"]
         exclude:
           # Keep the matrix affordable: the full cross product runs on Linux,
-          # and one representative job per other operating system checks that
-          # the code is not accidentally POSIX-only. Expand the matrix above
-          # to widen support; see docs/release.md for what has been verified.
+          # and a single Python version (3.12) runs on each of the other
+          # operating systems to catch code that is accidentally POSIX-only.
+          # Expand the matrix above to widen support; see docs/release.md for
+          # what has been verified.
           - os: macos-latest
             python: "3.11"
           - os: macos-latest
@@ -36,6 +37,11 @@ jobs:
           - os: windows-latest
             python: "3.11"
           - os: windows-latest
+            python: "3.13"
+          # NumPy 2.0 ships no wheels for Python 3.13 (its floor there is 2.1),
+          # so the declared minimum runtime cannot be installed on 3.13. The
+          # lowest-dependency configuration is exercised on 3.11 and 3.12.
+          - dependencies: lowest
             python: "3.13"
     steps:
       - uses: actions/checkout@v4
@@ -44,10 +50,21 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install dependencies
+      # The lowest and highest dependency tiers install separately. Building a
+      # single requirement string from a matrix expression produced an invalid
+      # specifier, so the two tiers are now explicit steps.
+      - name: Install dependencies (lowest)
+        if: matrix.dependencies == 'lowest'
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[test,dev]${{ matrix.dependencies == 'lowest' && ',numpy==1.26,xarray==2024.10.0' || '' }}"
+          python -m pip install "numpy==2.0.2" "xarray==2025.1.2"
+          python -m pip install -e ".[test,dev]"
+
+      - name: Install dependencies (highest)
+        if: matrix.dependencies == 'highest'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test,dev]"
 
       - name: Lint
         run: python -m ruff check src tests benchmarks

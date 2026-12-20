@@ -4,11 +4,10 @@ Thank you for your interest. This project is small and deliberately narrow, so
 most contributions will be about correctness of the stated rules rather than new
 features.
 
-## Current state: not released
+## Current state
 
-No licence has been selected and the maintainer identity is still a placeholder.
-That blocks publication and blocks redistribution of any contribution you send.
-Please raise that with the project owner before investing significant work.
+Version 0.1.0 is released under the MIT licence, with the maintainer identity
+recorded in `pyproject.toml`. Contributions are welcome under that licence.
 
 ## The one rule that matters
 
@@ -99,6 +98,5 @@ against a document, so it should look like both.
 
 ## Licence
 
-By contributing you are agreeing that your contribution is licensed under
-whatever licence the project owner ultimately selects. That licence is not
-chosen yet, which is another reason publication is currently blocked.
+`sciresult` is released under the MIT licence. By contributing you agree that
+your contribution is licensed under the same terms. See [LICENSE](LICENSE).

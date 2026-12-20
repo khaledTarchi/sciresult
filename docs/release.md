@@ -29,23 +29,26 @@ Neither blocks publication, and neither is a placeholder any more:
 
 ## Support matrix
 
-Verified on this machine only, on 2026-10-03.
+Verified on this machine on 2026-10-04.
 
 | Component | Verified | Minimum declared |
 | --- | --- | --- |
 | Python | 3.12.10 (Windows) | 3.11 |
-| NumPy | 2.0.2 | 1.26 |
-| Xarray | 2026.9.0 | 2024.10.0 |
+| NumPy | 2.0.2 | 2.0 |
+| Xarray | 2026.9.0 | 2025.1.2 |
 | pytest | 8.4.2 | test extra |
 | Hypothesis | 6.168.3 | test extra |
 | Ruff | 0.16.1 | dev extra |
 | mypy | 2.3.0 | dev extra |
 | Hatchling | 1.32.4 | build backend |
 
-Declared minimums are **not** verified. Nothing was installed or executed
-against NumPy 1.26 or Xarray 2024.10.0, because dependency installation requires
-network access, which is unavailable in this environment. Treat the minimum
-column as an unverified claim until CI runs the lower bound.
+The declared minimums are the oldest releases the suite is known to pass
+against. The floor is set by two behaviours the tests pin: the default integer
+width is platform-stable only from NumPy 2.0, and non-nanosecond temporal
+coordinate units survive construction only from Xarray 2025.1.2. The CI matrix
+pins `numpy==2.0.2` and `xarray==2025.1.2`, the oldest releases the suite has
+been executed against, for its lowest job, so the floor is exercised on every
+run.
 
 Not verified at all: Linux, macOS, non-x86-64 platforms, distributed arrays,
 accelerator hardware, and behaviour under memory pressure.
@@ -100,11 +103,11 @@ $ python -m build --no-isolation
 $ python -m twine check dist/*
 ```
 
-Results at the time of writing, on 2026-10-03:
+Results at the time of writing, on 2026-12-20:
 
 | Check | Result |
 | --- | --- |
-| `pytest` | **452 passed, 1 skipped** |
+| `pytest` | **521 passed, 1 skipped** |
 | skipped test | requires an accepted real scalar wider than binary64; on 64-bit Windows `np.longdouble` is binary64, so no accepted input can underflow when narrowed |
 | `ruff check` | clean |
 | `ruff format --check` | clean |
@@ -112,13 +115,14 @@ Results at the time of writing, on 2026-10-03:
 | `build` (no isolation) | `sciresult-0.1.0.tar.gz` and `sciresult-0.1.0-py3-none-any.whl` |
 | `twine check --strict` | both artifacts pass |
 | wheel contents | package plus `py.typed`; no `tests/`, `benchmarks/`, or `docs/` |
-| sdist contents | 44 entries: `src/`, all 5 `docs/`, 9 test modules with 8 fixtures, both benchmarks, root files |
+| sdist contents | 47 entries: `src/`, all 5 `docs/`, 9 test modules with 8 fixtures, both benchmarks, and the root files (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CITATION.cff`, `LICENSE`, `pyproject.toml`) |
 | scratch files in artifacts | none; `**/*.bin` is excluded and the memory probe cleans up after itself |
 | clean-environment wheel install | verified: `py.typed` present, fresh-interpreter `compare()` works, no `__bool__` |
-| full suite against the installed wheel | 452 passed, 1 skipped, run from outside the source tree with `src/` off the path |
+| full suite against the installed wheel | 521 passed, 1 skipped, run from outside the source tree with `src/` off the path |
 
-`--no-isolation` is required because there is no network access. A build with
-isolation would be the preferable final check, and CI runs it.
+`--no-isolation` reuses the already-installed build backend instead of creating
+a throwaway environment for it. CI builds with isolation on (the default), which
+is the stricter check.
 
 ### Artifact inspection
 
@@ -128,13 +132,12 @@ $ python -m zipfile --list dist/sciresult-0.1.0-py3-none-any.whl
 $ tar -tzf dist/sciresult-0.1.0.tar.gz
 ```
 
-### Verifying the wheel, offline
+### Verifying the wheel without fetching the stack
 
-A fresh virtual environment cannot install NumPy or Xarray without network
-access, so the check below inherits the already-installed scientific stack and
-installs only the wheel with `--no-deps`. That is enough to prove the wheel
-supplies everything `sciresult` needs, which is the thing a source tree cannot
-show.
+The check below installs only the wheel with `--no-deps` into an environment that
+inherits the already-installed scientific stack. That is enough to prove the
+wheel supplies everything `sciresult` needs, which is the thing a source tree
+cannot show.
 
 ```console
 $ python -m venv --system-site-packages %TEMP%\wheel-check          # POSIX
@@ -142,7 +145,7 @@ $ python -m venv --system-site-packages "$env:TEMP\wheel-check"     # Windows
 $ %TEMP%\wheel-check\Scripts\python -m pip install --no-index --no-deps dist\*.whl
 $ cd %TEMP%                                                          # leave the checkout
 $ %TEMP%\wheel-check\Scripts\python -m pytest <repo>\tests -q -o pythonpath=
-452 passed, 1 skipped
+521 passed, 1 skipped
 ```
 
 The `-o pythonpath=` override is the important part. It clears the `pythonpath`
@@ -158,8 +161,9 @@ Before any release, all of these must hold:
   from `src/sciresult/__init__.py`. `tests/test_installation.py` checks the
   version sources agree.
 - `twine check` passes on both artifacts.
-- The sdist contains `LICENSE`, all five files under `docs/`, the `src/` tree,
-  the `tests/` tree including fixtures, and the `benchmarks/` tree.
+- The sdist contains `LICENSE`, `CITATION.cff`, `CODE_OF_CONDUCT.md`, all five
+  files under `docs/`, the `src/` tree, the `tests/` tree including fixtures,
+  and the `benchmarks/` tree.
 - The wheel contains the `sciresult` package and `py.typed`, and does **not**
   contain `tests/`, `benchmarks/`, or `docs/`.
 - The installed package imports in a fresh interpreter, outside the source
@@ -181,22 +185,22 @@ $ python benchmarks/compare_arrays.py --size 300000
 $ python benchmarks/memory_probe.py --size 1000000
 ```
 
-Measured on this machine, 2026-10-03, NumPy 2.0.2 and Xarray 2026.9.0, minimum
+Measured on this machine, 2026-12-20, NumPy 2.0.2 and Xarray 2026.9.0, minimum
 of 3 runs. **These are local observations, not performance claims.**
 
 | Scenario | Diagnostic (s) | Verdict-only (s) | Upstream (s) |
 | --- | --- | --- | --- |
-| successful scan | 0.0135 | 0.0063 | 0.0008 |
-| sparse finite failures | 0.0137 | 0.0061 | not applicable, raises |
-| dense finite failures | 1.0676 | 0.0066 | not applicable, raises |
-| many equal-score failures | 1.2379 | 0.0084 | not applicable, raises |
-| all NaN | 1.0811 | 0.0077 | 0.0011 |
-| mixed nonfinite | 0.0171 | 0.0082 | not applicable, raises |
-| zero allowance | 1.0537 | 0.0068 | not applicable, raises |
-| Fortran layout | 0.0146 | 0.0080 | 0.0009 |
-| reversed layout | 0.0151 | 0.0083 | 0.0010 |
-| noncontiguous layout | 0.0079 | 0.0040 | 0.0006 |
-| coordinate-heavy | 0.0102 | 0.0046 | 0.0006 |
+| successful scan | 0.0174 | 0.0067 | 0.0010 |
+| sparse finite failures | 0.0175 | 0.0084 | not applicable, raises |
+| dense finite failures | 0.0237 | 0.0066 | not applicable, raises |
+| many equal-score failures | 0.0237 | 0.0070 | not applicable, raises |
+| all NaN | 0.0025 | 0.0072 | 0.0010 |
+| mixed nonfinite | 0.0180 | 0.0071 | not applicable, raises |
+| zero allowance | 0.0254 | 0.0080 | not applicable, raises |
+| Fortran layout | 0.0183 | 0.0078 | 0.0013 |
+| reversed layout | 0.0220 | 0.0084 | 0.0015 |
+| noncontiguous layout | 0.0108 | 0.0039 | 0.0007 |
+| coordinate-heavy | 0.0187 | 0.0075 | 0.0036 |
 
 The verdict-only column returns a Boolean and does no classification, ranking,
 capping, label extraction, or rendering. It is expected to be faster, and the
@@ -205,23 +209,29 @@ library is not designed to beat it. The upstream column is
 only where the inputs match; the comparison against it is a sanity check on the
 benchmark, not a claim of superiority.
 
-Memory, from `memory_probe.py` in fresh subprocesses at 1,000,000 elements
-(15.3 MiB of input per operand), using peak process memory:
+Memory, from `memory_probe.py` at 1,000,000 elements (15.3 MiB of input across
+both operands). Each scenario is built twice in two fresh subprocesses: one
+process builds and touches the inputs only, and the other also runs one
+comparison and formats its report. Growth is the measured process's peak
+resident set above the input-only process's peak.
 
-| Scenario | Steady-state growth |
+| Scenario | Growth over input-only baseline |
 | --- | --- |
-| successful scan | 0.0 to 0.9 MiB, under 6% of input |
-| sparse failures | 0.0 to 0.9 MiB |
-| dense failures | 0.0 to 0.9 MiB |
-| all NaN | 0.0 to 0.9 MiB |
+| successful scan | 3.5 MiB, under 25% of input |
+| sparse failures | 4.0 MiB |
+| dense failures | 6.6 MiB |
+| all NaN | 1.1 MiB |
 
-Growth tracks the block size rather than the array size. These figures bound
-this implementation on this machine after warm-up, and they are not a guarantee
-about any other host. See [limitations.md](limitations.md#no-hard-memory-cap).
+Growth tracks the scan block and its temporaries rather than the array size.
+Because peak resident set is monotonic, the figure is an observed lower bound on
+the comparison's additional high-water mark, clipped at zero when process-to-
+process variation dominates. These are observations on this machine and are not
+a guarantee about any other host. See
+[limitations.md](limitations.md#no-hard-memory-cap).
 
 ## Publication authorisation
 
-Granted by the project owner on 2026-10-03:
+Granted by the project owner on 2026-10-04:
 
 1. **Licence chosen:** MIT, recorded in `LICENSE` and as `license = "MIT"` in
    `pyproject.toml`.
@@ -232,7 +242,7 @@ Granted by the project owner on 2026-10-03:
    `CHANGELOG.md` link definitions.
 5. **Security channel live:** private GitHub vulnerability reporting, documented
    in `SECURITY.md`.
-6. **Changelog dated:** `## [0.1.0] - 2026-10-03`.
+6. **Changelog dated:** `## [0.1.0] - 2026-10-04`.
 7. **CI matrix** defined in `.github/workflows/ci.yml`. It must pass on the tag
    before the upload job can run.
 
@@ -243,7 +253,7 @@ $ git tag -a v0.1.0 -m "Release 0.1.0"
 $ git push origin main --tags
 ```
 
-Then on GitHub: **Actions → Release → Run workflow**, set `version` to `0.1.0`,
+Then on GitHub: **Actions -> Release -> Run workflow**, set `version` to `0.1.0`,
 tick `authorization_confirmed`, and approve the `pypi` environment reviewer
 prompt. Trusted publishing must already be configured on the PyPI side for this
 repository and workflow.

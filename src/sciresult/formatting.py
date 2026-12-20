@@ -99,6 +99,10 @@ def format_report(report: ComparisonReport) -> str:
         f"options: rtol={_float(report.rtol)} atol={_float(report.atol)} "
         f"equal_nan={report.equal_nan} max_examples={report.max_examples}"
     )
+    lines.append(
+        "relation: abs(actual - reference) <= atol + rtol * abs(reference) "
+        "(reference-relative; not symmetric)"
+    )
 
     lines.append("")
     lines.append(f"structural issues: {report.structural_issue_count}")
@@ -172,6 +176,11 @@ def _status_line(report: ComparisonReport) -> str:
     if report.status is ComparisonStatus.MATCH:
         return "match (the supported comparison passed)"
     if report.structural_issue_count:
+        # Whether the scan ran is recorded on the report, not inferred from the
+        # presence of structural issues. A dtype or guarded-attribute difference
+        # leaves positions paired, so those reports still carry numerical results.
+        if report.numeric_scan_complete:
+            return "different (structural difference; numerical scanning was performed)"
         return "different (structural difference; numerical scanning was not performed)"
     return "different (numerical difference)"
 
@@ -245,8 +254,13 @@ def _format_example(example: FailureExample) -> str:
 def _format_labels(labels: tuple[tuple[str, LabelValue], ...]) -> str:
     if not labels:
         return "{}"
-    body = ", ".join(f"{name}={_format_label(label)}" for name, label in labels)
+    body = ", ".join(
+        f"{escape_value(safe_display(name))}={_format_label(label)}" for name, label in labels
+    )
     return "{" + body + "}"
+
+
+_NAT_INT64 = -(1 << 63)
 
 
 def _format_label(label: LabelValue | None) -> str:
@@ -260,7 +274,9 @@ def _format_label(label: LabelValue | None) -> str:
     elif label.kind is LabelKind.FLOAT:
         rendered = _float(float(value))
     elif label.kind in (LabelKind.DATETIME, LabelKind.TIMEDELTA):
-        rendered = f"{value} ({label.dtype_unit})"
+        rendered = (
+            f"NaT ({label.dtype_unit})" if value == _NAT_INT64 else f"{value} ({label.dtype_unit})"
+        )
     else:
         rendered = str(value)
     if label.truncated:

@@ -59,7 +59,11 @@ jobs:
       - name: Refuse to ship placeholders
         run: |
           set -eux
-          if grep -rn "PLACEHOLDER_" pyproject.toml SECURITY.md README.md LICENSE CHANGELOG.md docs/; then
+          # docs/release.md quotes the guard assertion in its executable example
+          # and is checked separately (outside code fences) in tests/test_docs.py.
+          if grep -rn --exclude=release.md "PLACEHOLDER_" pyproject.toml SECURITY.md \
+            README.md LICENSE CHANGELOG.md CONTRIBUTING.md CODE_OF_CONDUCT.md \
+            CITATION.cff docs/; then
             echo "::error::Placeholder metadata is still present. Replace every"
             echo "::error::PLACEHOLDER_ value before publishing. See docs/release.md."
             exit 1

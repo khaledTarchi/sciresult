@@ -11,10 +11,12 @@ structural; it never reads a caller's arrays.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, Final
 
 __all__ = [
@@ -88,13 +90,16 @@ class LabelKind(StrEnum):
 
 #: Presentation priority used to order retained failure examples. A larger
 #: value is presented first. This is a presentation order, not a claim about
-#: scientific importance.
-CATEGORY_PRIORITY: Final[Mapping[FailureKind, int]] = {
-    FailureKind.NAN_POSITION: 3,
-    FailureKind.NAN_POLICY: 2,
-    FailureKind.INFINITY: 1,
-    FailureKind.FINITE_TOLERANCE: 0,
-}
+#: scientific importance. The mapping is read-only: diagnostic ordering cannot
+#: be changed by mutating package state.
+CATEGORY_PRIORITY: Final[Mapping[FailureKind, int]] = MappingProxyType(
+    {
+        FailureKind.NAN_POSITION: 3,
+        FailureKind.NAN_POLICY: 2,
+        FailureKind.INFINITY: 1,
+        FailureKind.FINITE_TOLERANCE: 0,
+    }
+)
 
 
 def element_count(shape: tuple[int, ...]) -> int:
@@ -149,6 +154,19 @@ def _require_flat_index(value: object, size: int, name: str) -> int:
     if index >= size:
         raise ValueError(f"{name}={index} is out of range for {size} elements")
     return index
+
+
+def _unravel_flat_index(flat_index: int, shape: tuple[int, ...]) -> tuple[int, ...]:
+    """Return the C-order multidimensional index for ``flat_index``."""
+    index = [0] * len(shape)
+    remainder = flat_index
+    for axis in range(len(shape) - 1, -1, -1):
+        extent = shape[axis]
+        index[axis] = remainder % extent
+        remainder //= extent
+    if remainder:
+        raise ValueError("flat index is out of range for the given shape")
+    return tuple(index)
 
 
 def _require_labels(value: object, name: str) -> tuple[tuple[str, LabelValue], ...]:
@@ -300,7 +318,9 @@ class FailureExample:
     absolute_error, allowed_error:
         ``abs(actual - reference)`` and ``atol + rtol * abs(reference)``. Both are
         ``None`` for nonfinite categories, which are never evaluated against the
-        tolerance relation.
+        tolerance relation. For a finite tolerance failure, both operands are
+        finite, ``absolute_error`` is exactly the binary64 difference magnitude,
+        and the error exceeds the allowance.
     score:
         Dimensionless diagnostic ``absolute_error / allowed_error``. Positive
         infinity when the allowance is zero, and also when the exact ratio
@@ -313,6 +333,13 @@ class FailureExample:
         ratio. ``False`` for a zero allowance, where the exact-real ratio is
         genuinely infinite and every such example ties either way, and ``False``
         whenever the score is finite or absent.
+
+    The failure kind must agree with the operands: a finite tolerance failure
+    has two finite operands, a NaN-position mismatch has a NaN on exactly one
+    side, a NaN-policy rejection has a NaN on both sides, and an infinity
+    mismatch involves at least one infinity and is not a matching signed
+    infinity. These checks keep a directly constructed example from describing
+    a category that the comparison could never produce.
     """
 
     kind: FailureKind
@@ -329,10 +356,7 @@ class FailureExample:
     def __post_init__(self) -> None:
         if not isinstance(self.kind, FailureKind):
             raise TypeError(f"kind must be a FailureKind, got {type(self.kind).__name__}")
-        if type(self.flat_index) is not int:
-            raise TypeError(
-                f"flat_index must be a Python int, got {type(self.flat_index).__name__}"
-            )
+        _require_plain_int(self.flat_index, "flat_index")
         if type(self.index) is not tuple:
             raise TypeError(f"index must be a tuple, got {type(self.index).__name__}")
         for axis, position in enumerate(self.index):
@@ -351,14 +375,31 @@ class FailureExample:
         if self.kind is FailureKind.FINITE_TOLERANCE:
             if self.absolute_error is None or self.allowed_error is None or self.score is None:
                 raise ValueError("finite tolerance examples require error magnitudes")
+            if not math.isfinite(self.actual) or not math.isfinite(self.reference):
+                raise ValueError("finite tolerance examples require finite operands")
             if not math.isfinite(self.absolute_error) or self.absolute_error <= 0.0:
                 raise ValueError("absolute_error must be positive and finite")
             if not math.isfinite(self.allowed_error) or self.allowed_error < 0.0:
                 raise ValueError("allowed_error must be finite and nonnegative")
+            difference = abs(self.actual - self.reference)
+            if not math.isfinite(difference) or difference != self.absolute_error:
+                raise ValueError("absolute_error must equal abs(actual - reference)")
             if self.absolute_error <= self.allowed_error:
                 raise ValueError("a finite tolerance example must exceed its allowance")
-            if math.isnan(self.score) or self.score <= 0.0:
-                raise ValueError("score must be positive")
+            expected_score = (
+                math.inf if self.allowed_error == 0.0 else self.absolute_error / self.allowed_error
+            )
+            if self.score != expected_score or self.score <= 0.0:
+                raise ValueError("score must equal absolute_error / allowed_error")
+            expected_saturated = self.allowed_error != 0.0 and math.isinf(expected_score)
+            if self.score_saturated and not expected_saturated:
+                raise ValueError(
+                    "score_saturated requires an infinite score from a positive allowance"
+                )
+            if expected_saturated and not self.score_saturated:
+                raise ValueError(
+                    "an infinite score from a positive allowance must be marked saturated"
+                )
         else:
             if self.absolute_error is not None:
                 raise ValueError("nonfinite examples must not invent an absolute error")
@@ -366,12 +407,31 @@ class FailureExample:
                 raise ValueError("nonfinite examples must not invent an allowance")
             if self.score is not None:
                 raise ValueError("nonfinite examples must not invent a score")
+            self._validate_nonfinite_operands()
 
         # Saturation claims the exact-real ratio is finite but unrepresentable,
         # which is a statement about a representable score, so it cannot be made
         # about a missing or finite one.
         if self.score_saturated and (self.score is None or not math.isinf(self.score)):
             raise ValueError("score_saturated requires an infinite score")
+
+    def _validate_nonfinite_operands(self) -> None:
+        actual_nan = math.isnan(self.actual)
+        reference_nan = math.isnan(self.reference)
+        if self.kind is FailureKind.NAN_POSITION:
+            if actual_nan == reference_nan:
+                raise ValueError("a NaN-position mismatch requires a NaN on exactly one side")
+            return
+        if self.kind is FailureKind.NAN_POLICY:
+            if not (actual_nan and reference_nan):
+                raise ValueError("a NaN-policy rejection requires a NaN on both sides")
+            return
+        if actual_nan or reference_nan:
+            raise ValueError("an infinity mismatch cannot contain a NaN")
+        if not (math.isinf(self.actual) or math.isinf(self.reference)):
+            raise ValueError("an infinity mismatch requires at least one infinite operand")
+        if math.isinf(self.actual) and math.isinf(self.reference) and self.actual == self.reference:
+            raise ValueError("matching signed infinities are not a failure")
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,12 +450,11 @@ class LocatedMetric:
             raise ValueError("value must be finite")
         if self.value < 0.0:
             raise ValueError("value must be nonnegative")
-        if type(self.flat_index) is not int:
-            raise TypeError(
-                f"flat_index must be a Python int, got {type(self.flat_index).__name__}"
-            )
+        _require_plain_int(self.flat_index, "flat_index")
         if type(self.index) is not tuple:
             raise TypeError(f"index must be a tuple, got {type(self.index).__name__}")
+        for axis, position in enumerate(self.index):
+            _require_plain_int(position, f"index[{axis}]")
         _require_labels(self.labels, "labels")
 
 
@@ -556,6 +615,10 @@ class ComparisonReport:
         self._validate_consistency()
 
     def _validate_consistency(self) -> None:
+        if len(self.actual_shape) != len(self.actual_dimensions):
+            raise ValueError("actual_shape rank must match actual_dimensions rank")
+        if len(self.reference_shape) != len(self.reference_dimensions):
+            raise ValueError("reference_shape rank must match reference_dimensions rank")
         if len(self.examples) > self.max_examples:
             raise ValueError(
                 f"{len(self.examples)} examples exceed max_examples={self.max_examples}"
@@ -570,18 +633,42 @@ class ComparisonReport:
         if self.numeric_scan_complete:
             if self.counts is None:
                 raise ValueError("a completed numerical scan requires counts")
+            if self.actual_dimensions != self.reference_dimensions:
+                raise ValueError("a completed numerical scan requires identical dimensions")
             if self.actual_shape != self.reference_shape:
                 raise ValueError("a completed numerical scan requires identical shapes")
             if self.counts.total != element_count(self.actual_shape):
                 raise ValueError("counts.total must match the number of compared elements")
+            if not self.equal_nan and self.counts.matching_nan_pairs:
+                raise ValueError("matching_nan_pairs must be zero when equal_nan is False")
+            if self.equal_nan and self.counts.rejected_nan_pairs:
+                raise ValueError("rejected_nan_pairs must be zero when equal_nan is True")
+            if self.equal_nan and any(
+                example.kind is FailureKind.NAN_POLICY for example in self.examples
+            ):
+                raise ValueError("nan_policy examples are forbidden when equal_nan is True")
+            if len(self.examples) > self.counts.total_failures:
+                raise ValueError("retained examples exceed the established failures")
+            size = element_count(self.actual_shape)
             for position, example in enumerate(self.examples):
-                size = element_count(self.actual_shape)
                 _require_flat_index(example.flat_index, size, f"examples[{position}].flat_index")
                 _require_index_tuple(
                     example.index, self.actual_shape, f"examples[{position}].index"
                 )
-            if self.max_finite_absolute_error is not None:
-                size = element_count(self.actual_shape)
+                expected_index = _unravel_flat_index(example.flat_index, self.actual_shape)
+                if example.index != expected_index:
+                    raise ValueError(
+                        f"examples[{position}].index does not agree with its flat_index"
+                    )
+            if self.counts.finite_pairs == 0:
+                if self.max_finite_absolute_error is not None:
+                    raise ValueError("a finite maximum requires at least one finite pair")
+            elif self.max_finite_absolute_error is None:
+                raise ValueError(
+                    "a completed numerical scan with finite pairs requires "
+                    "max_finite_absolute_error"
+                )
+            else:
                 _require_flat_index(
                     self.max_finite_absolute_error.flat_index,
                     size,
@@ -592,6 +679,13 @@ class ComparisonReport:
                     self.actual_shape,
                     "max_finite_absolute_error.index",
                 )
+                expected_index = _unravel_flat_index(
+                    self.max_finite_absolute_error.flat_index, self.actual_shape
+                )
+                if self.max_finite_absolute_error.index != expected_index:
+                    raise ValueError(
+                        "max_finite_absolute_error.index does not agree with its flat_index"
+                    )
         else:
             # The scan was withheld because the two sides do not label the same
             # quantities. Reporting partial numerical results would imply that
@@ -605,16 +699,11 @@ class ComparisonReport:
             if self.structural_issue_count == 0:
                 raise ValueError("an identical structure requires a completed numerical scan")
 
-        if self.status is ComparisonStatus.MATCH and self.structural_issue_count:
-            raise ValueError("MATCH requires a structure without structural issues")
-
         assert self.counts is not None or self.structural_issue_count
         total_failures = self.counts.total_failures if self.counts is not None else 0
         if self.status is ComparisonStatus.MATCH:
             if self.structural_issue_count:
-                raise ValueError("MATCH requires a compatible structure")
-            if not self.numeric_scan_complete:
-                raise ValueError("MATCH requires a completed numerical scan")
+                raise ValueError("MATCH requires a structure without structural issues")
             if total_failures:
                 raise ValueError("MATCH requires zero failures")
         elif not self.structural_issue_count and not total_failures:
@@ -640,6 +729,16 @@ class ComparisonReport:
 
         result: dict[str, Any] = report_to_dict(self)
         return result
+
+    def to_json(self) -> str:
+        """Render the report as a JSON string.
+
+        The encoding is the one :meth:`to_dict` produces, which is strictly
+        JSON-safe, so ``json.loads(report.to_json())`` always succeeds and
+        equals ``report.to_dict()``. Nonstandard values (NaN, infinities) are
+        emitted as tagged objects, never as bare JSON ``NaN`` or ``Infinity``.
+        """
+        return json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False)
 
     def __bool__(self) -> bool:
         raise TypeError("Inspect report.status explicitly")

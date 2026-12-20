@@ -325,6 +325,9 @@ class ScanAccumulator:
         "_max_absolute_index",
         "_max_absolute_value",
         "_nan_position_mismatches",
+        "_offered_infinity",
+        "_offered_nan_policy",
+        "_offered_nan_position",
         "_processed",
         "_rejected_nan_pairs",
     )
@@ -341,12 +344,76 @@ class ScanAccumulator:
         self._infinity_mismatches = 0
         self._max_absolute_value: float | None = None
         self._max_absolute_index: int | None = None
+        self._offered_nan_position = 0
+        self._offered_nan_policy = 0
+        self._offered_infinity = 0
         self._heap: list[HeapItem] = []
+
+    @property
+    def limit(self) -> int:
+        """Maximum number of retained failure candidates."""
+        return self._limit
 
     @property
     def processed(self) -> int:
         """Number of elements processed so far."""
         return self._processed
+
+    def accepts_category(self, kind: FailureKind) -> bool:
+        """Whether a candidate of ``kind`` could still enter the retained heap."""
+        if self._limit == 0:
+            return False
+        if len(self._heap) < self._limit:
+            return True
+        return self._heap[0][0][0] <= CATEGORY_PRIORITY[kind]
+
+    def nonfinite_remaining(self, kind: FailureKind) -> int:
+        """Maximum further candidates of nonfinite ``kind`` that could still rank.
+
+        Within any nonfinite category every candidate has score zero and
+        tie-breaks strictly by lowest logical flat index. Because blocks arrive
+        in increasing logical order, once ``limit`` candidates of that category
+        have been offered, no later candidate of the same category can ever
+        enter the top-``limit`` heap.
+        """
+        if not self.accepts_category(kind):
+            return 0
+        if kind is FailureKind.NAN_POSITION:
+            offered = self._offered_nan_position
+        elif kind is FailureKind.NAN_POLICY:
+            offered = self._offered_nan_policy
+        elif kind is FailureKind.INFINITY:
+            offered = self._offered_infinity
+        else:  # pragma: no cover - nonfinite kinds only
+            raise AssertionError(f"expected nonfinite failure kind, got {kind!r}")
+        return max(0, self._limit - offered)
+
+    def record_nonfinite_offered(self, kind: FailureKind, count: int) -> None:
+        """Record that ``count`` candidates of nonfinite ``kind`` were offered."""
+        if kind is FailureKind.NAN_POSITION:
+            self._offered_nan_position += count
+        elif kind is FailureKind.NAN_POLICY:
+            self._offered_nan_policy += count
+        elif kind is FailureKind.INFINITY:
+            self._offered_infinity += count
+        else:  # pragma: no cover - nonfinite kinds only
+            raise AssertionError(f"expected nonfinite failure kind, got {kind!r}")
+
+    def finite_score_floor(self, block_start: int) -> float | None:
+        """Return a strict lower bound on finite scores that can enter the heap.
+
+        When the heap is full and its weakest entry is a finite failure from an
+        earlier block (strictly smaller ``flat_index``), any candidate in the
+        current block must have a strictly larger score to displace it.
+        """
+        if len(self._heap) < self._limit:
+            return None
+        min_priority, min_score, min_neg_flat = self._heap[0][0]
+        if min_priority == CATEGORY_PRIORITY[FailureKind.FINITE_TOLERANCE] and (
+            min_neg_flat > -block_start
+        ):
+            return min_score
+        return None
 
     def add_size(self, size: int) -> None:
         """Record the number of elements covered by one block."""
@@ -465,18 +532,21 @@ def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator
     classification = classify_block(block.actual, block.reference, equal_nan=options.equal_nan)
     accumulator.add_counts(classification.counts)
 
-    retain_examples = options.max_examples > 0
-    if retain_examples:
-        for position in classification.nan_position_positions.tolist():
-            accumulator.offer_candidate(
-                _nonfinite_candidate(FailureKind.NAN_POSITION, block, position)
-            )
-        for position in classification.nan_policy_positions.tolist():
-            accumulator.offer_candidate(
-                _nonfinite_candidate(FailureKind.NAN_POLICY, block, position)
-            )
-        for position in classification.infinity_positions.tolist():
-            accumulator.offer_candidate(_nonfinite_candidate(FailureKind.INFINITY, block, position))
+    if options.max_examples > 0:
+        for kind, positions in (
+            (FailureKind.NAN_POSITION, classification.nan_position_positions),
+            (FailureKind.NAN_POLICY, classification.nan_policy_positions),
+            (FailureKind.INFINITY, classification.infinity_positions),
+        ):
+            if positions.size == 0:
+                continue
+            remaining = accumulator.nonfinite_remaining(kind)
+            if remaining == 0:
+                continue
+            selected = positions[:remaining].tolist()
+            for position in selected:
+                accumulator.offer_candidate(_nonfinite_candidate(kind, block, position))
+            accumulator.record_nonfinite_offered(kind, len(selected))
 
     if classification.finite_positions.size == 0:
         return
@@ -487,24 +557,76 @@ def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator
     accumulator.add_finite_failures(int(np.count_nonzero(errors.failure_mask)))
 
     maximum_position = int(classification.finite_positions[int(np.argmax(errors.absolute_error))])
-    accumulator.update_maximum(float(errors.absolute_error.max()), block.start + maximum_position)
+    accumulator.update_maximum(float(np.max(errors.absolute_error)), block.start + maximum_position)
 
-    if not retain_examples:
+    if not accumulator.accepts_category(FailureKind.FINITE_TOLERANCE):
         return
-    for local in np.flatnonzero(errors.failure_mask).tolist():
-        absolute_error = float(errors.absolute_error[local])
-        allowed_error = float(errors.allowed_error[local])
-        score, saturated = diagnostic_score(absolute_error, allowed_error)
+    _offer_finite_candidates(
+        block,
+        classification.finite_positions,
+        finite_actual,
+        finite_reference,
+        errors=errors,
+        accumulator=accumulator,
+    )
+
+
+def _offer_finite_candidates(
+    block: BlockPair,
+    finite_positions: NDArray[np.intp],
+    finite_actual: NDArray[np.float64],
+    finite_reference: NDArray[np.float64],
+    *,
+    errors: FiniteErrors,
+    accumulator: ScanAccumulator,
+) -> None:
+    """Offer only the block-local finite failures that can enter the top-k heap."""
+    fail_local = np.flatnonzero(errors.failure_mask)
+    if fail_local.size == 0:
+        return
+
+    fail_abs = errors.absolute_error[fail_local]
+    fail_allowed = errors.allowed_error[fail_local]
+    positive_allowed = fail_allowed > 0.0
+    scores = np.full(fail_local.size, math.inf, dtype=np.float64)
+    if np.any(positive_allowed):
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+            np.divide(fail_abs, fail_allowed, out=scores, where=positive_allowed)
+
+    floor = accumulator.finite_score_floor(block.start)
+    if floor is not None:
+        eligible = np.flatnonzero(scores > floor)
+        if eligible.size == 0:
+            return
+    else:
+        eligible = np.arange(fail_local.size, dtype=np.intp)
+
+    limit = accumulator.limit
+    if eligible.size > limit:
+        kept_scores = scores[eligible]
+        threshold = float(
+            np.partition(kept_scores, kept_scores.size - limit)[kept_scores.size - limit]
+        )
+        above = np.flatnonzero(kept_scores > threshold)
+        tie_slots = limit - int(above.size)
+        equal = np.flatnonzero(kept_scores == threshold)[:tie_slots]
+        selected_indices = np.concatenate((eligible[above], eligible[equal]))
+    else:
+        selected_indices = eligible
+
+    for idx in selected_indices.tolist():
+        local = int(fail_local[idx])
+        score = float(scores[idx])
         accumulator.offer_candidate(
             Candidate(
                 kind=FailureKind.FINITE_TOLERANCE,
-                flat_index=block.start + int(classification.finite_positions[local]),
+                flat_index=block.start + int(finite_positions[local]),
                 actual=float(finite_actual[local]),
                 reference=float(finite_reference[local]),
-                absolute_error=absolute_error,
-                allowed_error=allowed_error,
+                absolute_error=float(fail_abs[idx]),
+                allowed_error=float(fail_allowed[idx]),
                 score=score,
-                score_saturated=saturated,
+                score_saturated=bool(positive_allowed[idx]) and math.isinf(score),
             )
         )
 

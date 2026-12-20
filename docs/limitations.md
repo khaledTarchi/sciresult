@@ -110,13 +110,13 @@ except sciresult.UnsupportedInputError as error:
   datetime, and timedelta are all rejected. Compare in binary64.
 - **Auxiliary coordinates:** complex, float16, and object are rejected. float16
   never reaches the check: pandas casts a float16 index to float64 first, with a
-  `FutureWarning`.
+  warning.
 - **Indexes:** only `xarray.indexes.PandasIndex` is accepted. A custom or
   foreign index family is rejected rather than converted, because the structural
   comparison of index values has no meaning without knowing its rules.
-- **Scalar arrays** and any **zero-length** dimension are rejected. An empty
-  comparison has no verdict, so `EmptyComparisonError` is raised instead of a
-  vacuous `MATCH`.
+- Any **zero-length** dimension is rejected. An empty comparison has no verdict,
+  so `EmptyComparisonError` is raised instead of a vacuous `MATCH`. A 0-d
+  (scalar) array holds one element and is supported.
 
 ## Admission I/O caveat
 
@@ -129,6 +129,15 @@ Admission is not sandboxed and does not prompt. Do not pass a mapping over an
 untrusted or user-supplied path expecting the library to ask first. It reads only
 what it needs and never writes.
 
+## Concurrent mutation is unsupported
+
+Input arrays and coordinate arrays are borrowed, not copied. Concurrent
+read-only comparisons are supported, but mutating an operand while any
+comparison of it is running is not. There is no lock and no snapshot isolation,
+so a scan can observe a mixture of old and new values. The library does not copy
+whole inputs to hide this limitation. See "Read-only access and concurrency" in
+[semantics](semantics.md).
+
 ## No hard memory cap
 
 The numerical scan works in fixed-size blocks and allocates per-block
@@ -140,11 +149,11 @@ enforced cap, no global memory accounting, and no cancellation interface. On a
 memory-constrained host, a caller is still responsible for the working set, and a
 huge memmap will fault in as the scan walks it.
 
-Time is linear in element count plus a bounded cost per failure, measured at
-roughly 3.5 microseconds per failing pair on the development machine. Rows where
-every pair fails are dominated by building one diagnostic object per failure, so
-their cost tracks the failure count rather than the array size. Do not treat any
-of these numbers as a prediction for your hardware.
+Time is linear in element count: failing candidates are scored and partitioned
+per block in NumPy before constructing at most `max_examples` diagnostic
+objects per block, so dense-failure and all-NaN workloads avoid per-failure
+Python object allocation. Do not treat local benchmark numbers as a prediction
+for your hardware.
 
 ## No physical-significance ranking
 
@@ -179,9 +188,9 @@ quoting coordinate names and guarded attribute values. Tracebacks from
 `assert_close` embed the rendered report.
 
 Before sharing a report in an issue, a log, or a ticket, review it. Label values
-longer than 100 characters are truncated with an explicit marker, but truncated
-is not redacted, and ordinary content is not sanitised for HTML or for a
-particular log viewer.
+longer than 256 characters are truncated for display with an explicit
+`[truncated from N characters]` marker, but truncation is not redaction, and
+ordinary content is not sanitised for HTML or for a particular log viewer.
 
 The library performs no network access and collects no telemetry. There is no
 analytics and no crash reporting.

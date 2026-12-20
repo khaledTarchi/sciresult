@@ -25,11 +25,12 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  # Floors are declared from upstream documented minimums and are verified by
-  # the CI matrix. See docs/release.md for exactly which combinations have
-  # actually been executed.
-  "numpy>=1.26",
-  "xarray>=2024.10.0",
+  # Floors are the oldest releases the full test suite passes against, and the
+  # CI matrix pins exactly these. NumPy 2.0 is required for a platform-stable
+  # default integer width; Xarray 2025.1.2 is required for non-nanosecond
+  # temporal coordinate units to survive construction. See docs/release.md.
+  "numpy>=2.0",
+  "xarray>=2025.1.2",
 ]
 
 [project.optional-dependencies]
@@ -69,7 +70,9 @@ include = [
   "/README.md",
   "/CHANGELOG.md",
   "/CONTRIBUTING.md",
+  "/CODE_OF_CONDUCT.md",
   "/SECURITY.md",
+  "/CITATION.cff",
   "/LICENSE",
   "/pyproject.toml",
 ]

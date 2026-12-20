@@ -426,10 +426,12 @@ class TestLimitationsClaims:
         assert "<f2" in str(caught.value)
 
     def test_float16_coordinates_cannot_reach_admission(self) -> None:
-        # pandas refuses to index float16 on the pinned version, so the documented
-        # rejection is unreachable through the public path. Documented, tested, and
-        # left as-is rather than papered over.
-        with pytest.warns(FutureWarning, match="float16"):
+        # pandas refuses to index float16 and casts it to float64, so the
+        # documented rejection is unreachable through the public path. Older
+        # pandas reports this as a DeprecationWarning, newer pandas as a
+        # FutureWarning; both are accepted. Documented, tested, and left as-is
+        # rather than papered over.
+        with pytest.warns((FutureWarning, DeprecationWarning), match="float16"):
             xr.DataArray(
                 np.array([1.0, 2.0]), dims="x", coords={"x": np.array([1.0, 2.0], np.float16)}
             )
@@ -524,7 +526,7 @@ class TestReleaseDocumentClaims:
 
     def test_the_changelog_records_a_dated_release(self) -> None:
         changelog = (PROJECT_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        assert "## [0.1.0] - 2026-10-03" in changelog
+        assert "## [0.1.0] - 2026-10-04" in changelog
         assert "## [0.1.0] - unreleased" not in changelog
 
     def test_every_project_url_is_real(self, namespaces: dict[str, dict[str, Any]]) -> None:
@@ -539,7 +541,9 @@ class TestReleaseDocumentClaims:
             "LICENSE",
             "CHANGELOG.md",
             "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md",
             "SECURITY.md",
+            "CITATION.cff",
             "docs/quickstart.md",
             "docs/semantics.md",
             "docs/diagnostics.md",
@@ -548,6 +552,9 @@ class TestReleaseDocumentClaims:
             "pyproject.toml",
             ".github/workflows/ci.yml",
             ".github/workflows/release.yml",
+            ".github/ISSUE_TEMPLATE/bug_report.md",
+            ".github/ISSUE_TEMPLATE/feature_request.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
         ]
         missing = [name for name in required if not (PROJECT_ROOT / name).is_file()]
         assert missing == []
@@ -568,7 +575,7 @@ class TestReleaseDocumentClaims:
             assert f'"{version}"' in ci
         for system in ("ubuntu-latest", "macos-latest", "windows-latest"):
             assert system in ci
-        assert "numpy==1.26" in ci
-        assert "xarray==2024.10.0" in ci
+        assert "numpy==2.0" in ci
+        assert "xarray==2025.1.2" in ci
         assert "python -m build" in ci
         assert "--no-isolation" not in ci  # CI builds with isolation on purpose

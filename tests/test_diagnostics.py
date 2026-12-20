@@ -15,6 +15,7 @@ import xarray as xr
 
 import sciresult
 from sciresult import ComparisonStatus, FailureKind, LabelKind
+from sciresult.model import CATEGORY_PRIORITY
 
 ZERO = {"rtol": 0.0, "atol": 0.0}
 
@@ -244,6 +245,14 @@ class TestOrderingContract:
         kinds = [example.kind for example in report.examples]
         ranks = [priority[kind] for kind in kinds]
         assert ranks == sorted(ranks, reverse=True)
+
+    def test_the_priority_policy_is_an_immutable_mapping(self) -> None:
+        with pytest.raises(TypeError):
+            CATEGORY_PRIORITY[FailureKind.FINITE_TOLERANCE] = 99  # type: ignore[index]
+        with pytest.raises(AttributeError):
+            CATEGORY_PRIORITY.clear()  # type: ignore[attr-defined]
+        assert CATEGORY_PRIORITY[FailureKind.NAN_POSITION] == 3
+        assert CATEGORY_PRIORITY[FailureKind.FINITE_TOLERANCE] == 0
 
     def test_the_cap_keeps_the_most_significant_examples(self) -> None:
         actual = xr.DataArray(np.array([np.nan, 1.0, 10.0]), dims=("x",))

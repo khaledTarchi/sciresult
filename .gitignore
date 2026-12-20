@@ -11,6 +11,8 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .hypothesis/
+.coverage
+coverage.xml
 
 # Benchmark scratch data. memory_probe.py writes memmap fixtures into a
 # temporary directory it removes itself, and the sdist excludes these as well,

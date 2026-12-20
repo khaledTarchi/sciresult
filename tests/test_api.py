@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -359,17 +361,34 @@ class TestReportDoesNotRetainInputs:
         assert not isinstance(report.max_finite_absolute_error, xr.DataArray)
 
     def test_mutating_an_input_afterwards_cannot_change_the_report(self) -> None:
-        actual = xr.DataArray(np.array([1.0, 2.0]), dims=("x",), coords={"x": np.array([7.0, 8.0])})
-        reference = xr.DataArray(
-            np.array([1.0, 5.0]), dims=("x",), coords={"x": np.array([7.0, 8.0])}
-        )
+        actual_values = np.array([1.0, 2.0])
+        reference_values = np.array([1.0, 5.0])
+        actual_labels = np.array([7.0, 8.0])
+        reference_labels = np.array([7.0, 8.0])
+        actual = xr.DataArray(actual_values, dims=("x",), coords={"x": actual_labels})
+        reference = xr.DataArray(reference_values, dims=("x",), coords={"x": reference_labels})
         report = sciresult.compare(actual, reference, **TOL)
-        actual.data[1] = 99.0
-        actual.coords["x"].data[1] = 0.0
-        reference.data[1] = -1.0
+        # Mutate the arrays the operands were built from. Whatever the library
+        # retained must not track these buffers.
+        actual_values[1] = 99.0
+        actual_labels[1] = 0.0
+        reference_values[1] = -1.0
         assert report.examples[0].actual == 2.0
         assert report.examples[0].reference == 5.0
         assert dict(report.examples[0].labels)["x"].value == 8.0
+
+    def test_concurrent_read_only_comparisons_are_consistent(self) -> None:
+        # The contract supports concurrent readers of the same inputs. It does
+        # not support a caller mutating them while a comparison is running.
+        actual = xr.DataArray(np.arange(2000.0), dims=("x",), coords={"x": np.arange(2000.0)})
+        reference = actual + 1.0
+
+        def run(_: int) -> sciresult.ComparisonReport:
+            return sciresult.compare(actual, reference, **TOL)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            reports = list(pool.map(run, range(16)))
+        assert all(report == reports[0] for report in reports)
 
 
 class TestBooleanRefusal:
@@ -399,6 +418,11 @@ class TestFormatAndSerialise:
         text = json.dumps(report.to_dict(), allow_nan=False)
         assert json.loads(text)["status"] == "different"
 
+    def test_to_json_round_trips_to_dict(self) -> None:
+        report = sciresult.compare(_plain([1.0, np.nan]), _plain([1.0, 2.0]), **TOL)
+        assert json.loads(report.to_json()) == report.to_dict()
+        assert "NaN" not in report.to_json()
+
     def test_a_mismatch_error_exposes_the_same_payload(self) -> None:
         with pytest.raises(sciresult.ComparisonMismatch) as info:
             sciresult.assert_close(_plain([1.0, 2.0]), _plain([1.0, 3.0]), **TOL)
@@ -426,7 +450,9 @@ class TestDeterministicAcrossCalls:
             second.to_dict(), allow_nan=False
         )
 
-    def test_results_do_not_depend_on_block_size(self) -> None:
+    def test_results_do_not_depend_on_block_size(
+        self, set_block_size: Callable[[int], None]
+    ) -> None:
         rng = np.random.default_rng(12)
         actual = rng.normal(size=1000)
         reference = actual + rng.normal(scale=0.5, size=1000)
@@ -434,15 +460,13 @@ class TestDeterministicAcrossCalls:
             xr.DataArray(actual, dims=("x",)), xr.DataArray(reference, dims=("x",)), **TOL
         )
         for size in (1, 7, 64, 997, 4096):
-            sciresult.numeric.BLOCK_SIZE = size
-            try:
-                chunked = sciresult.compare(
-                    xr.DataArray(actual, dims=("x",)),
-                    xr.DataArray(reference, dims=("x",)),
-                    **TOL,
-                )
-            finally:
-                sciresult.numeric.BLOCK_SIZE = 65536
+            set_block_size(size)
+            assert sciresult.numeric.block_size() == size
+            chunked = sciresult.compare(
+                xr.DataArray(actual, dims=("x",)),
+                xr.DataArray(reference, dims=("x",)),
+                **TOL,
+            )
             assert chunked.counts == full.counts
             assert chunked.examples == full.examples
 

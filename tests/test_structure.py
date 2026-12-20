@@ -7,6 +7,8 @@ and guarded attributes. Numeric agreement is covered in ``test_numeric.py``.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -325,3 +327,238 @@ class TestStructuralOutcomeRules:
         report = sciresult.compare(actual, actual.copy(), **ZERO)
         assert report.structural_issue_count == 0
         assert report.status is ComparisonStatus.MATCH
+
+
+class TestBoundedStructuralMessages:
+    def test_many_long_coordinate_names_are_bounded(self) -> None:
+        names = [f"coordinate_{index}_" + "z" * 300 for index in range(20)]
+        coordinates: dict[str, object] = {"x": [0.0, 1.0]}
+        coordinates.update({name: ("x", [0.0, 1.0]) for name in names})
+        actual = xr.DataArray(np.zeros(2), dims=("x",), coords=coordinates)
+        reference = xr.DataArray(np.zeros(2), dims=("x",), coords={"x": [0.0, 1.0]})
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            issue
+            for issue in report.structural_issues
+            if issue.code is StructuralCode.COORDINATE_NAMES
+        )
+        assert "more name(s) omitted" in issue.message
+        assert len(issue.message) < 6000
+        text = report.format()
+        assert "coordinate_names" in text
+        assert max(len(line) for line in text.splitlines()) < 6000
+
+    def test_a_long_dimension_name_is_bounded_in_the_message(self) -> None:
+        actual_name = "actual_" + "a" * 500
+        reference_name = "reference_" + "r" * 500
+        actual = xr.DataArray(np.zeros(2), dims=(actual_name,))
+        reference = xr.DataArray(np.zeros(2), dims=(reference_name,))
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            issue for issue in report.structural_issues if issue.code is StructuralCode.DIMENSIONS
+        )
+        assert "truncated from 507 characters" in issue.message
+        assert "truncated from 510 characters" in issue.message
+        assert len(issue.message) < 1000
+
+    def test_a_long_coordinate_name_in_a_guarded_attribute_message_is_bounded(self) -> None:
+        name = "station_" + "s" * 500
+        actual = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"x": [0.0, 1.0], name: ("x", [1.0, 2.0])}
+        )
+        reference = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"x": [0.0, 1.0], name: ("x", [1.0, 2.0])}
+        )
+        actual[name].attrs["units"] = "K"
+        reference[name].attrs["units"] = "s"
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            issue
+            for issue in report.structural_issues
+            if issue.code is StructuralCode.GUARDED_ATTRIBUTE
+        )
+        assert issue.coordinate_name == name
+        assert name not in issue.message
+        assert "truncated from 508 characters" in issue.message
+        assert len(issue.message) < 1000
+
+    def test_a_control_character_in_a_name_is_escaped_not_emitted(self) -> None:
+        name = "bad\nname"
+        actual = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"x": [0.0, 1.0], name: ("x", [1.0, 2.0])}
+        )
+        reference = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"x": [0.0, 1.0], name: ("x", [1.0, 2.0])}
+        )
+        actual[name].attrs["units"] = "K"
+        reference[name].attrs["units"] = "s"
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            issue
+            for issue in report.structural_issues
+            if issue.code is StructuralCode.GUARDED_ATTRIBUTE
+        )
+        assert "\n" not in issue.message
+        assert "\\n" in issue.message
+        text = report.format()
+        assert "bad\\nname" in text
+        assert "bad\nname" not in text
+        payload = json.loads(report.to_json())
+        assert payload["structural_issues"][0]["code"] == "guarded_attribute"
+        assert isinstance(payload["structural_issues"][0]["message"], str)
+
+
+class TestCoordinateCorrespondenceAndEdgeCases:
+    def test_coordinate_dimensions_difference_withholds_numerical_scan(self) -> None:
+        actual = xr.DataArray(np.zeros((2, 2)), dims=("x", "y"), coords={"aux": ("x", [1.0, 2.0])})
+        reference = xr.DataArray(
+            np.zeros((2, 2)), dims=("x", "y"), coords={"aux": ("y", [1.0, 2.0])}
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert _codes_for(report, "aux") == [StructuralCode.COORDINATE_DIMENSIONS]
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+        assert report.examples == ()
+
+    def test_scalar_versus_1d_coordinate_withholds_numerical_scan(self) -> None:
+        actual = xr.DataArray(np.zeros(2), dims=("x",), coords={"lev": 500.0})
+        reference = xr.DataArray(np.zeros(2), dims=("x",), coords={"lev": ("x", [500.0, 500.0])})
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert _codes_for(report, "lev") == [StructuralCode.COORDINATE_DIMENSIONS]
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+
+    def test_coordinate_dtype_difference_on_auxiliary_coord_withholds_scan(self) -> None:
+        # Values differ completely, but compare_coordinate stops on dtype mismatch;
+        # correspondence has NOT been established, so the scan must be withheld.
+        actual = xr.DataArray(
+            np.zeros(2),
+            dims=("x",),
+            coords={"aux": ("x", np.array([1.0, 2.0], dtype=np.float32))},
+        )
+        reference = xr.DataArray(
+            np.zeros(2),
+            dims=("x",),
+            coords={"aux": ("x", np.array([999.0, 888.0], dtype=np.float64))},
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert _codes_for(report, "aux") == [StructuralCode.COORDINATE_DTYPE]
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+
+    def test_coordinate_dtype_difference_on_indexed_coord_withholds_scan(self) -> None:
+        # pandas Index.equals treats int64 [0, 1] and float64 [0.0, 1.0] as equal,
+        # so COORDINATE_DTYPE alone is emitted and must still withhold the scan.
+        actual = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"x": np.array([0, 1], dtype=np.int64)}
+        )
+        reference = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"x": np.array([0.0, 1.0], dtype=np.float64)}
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert StructuralCode.COORDINATE_DTYPE in _codes_for(report, "x")
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+
+    def test_coordinate_string_width_difference_withholds_scan(self) -> None:
+        actual = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"aux": ("x", np.array(["a", "b"], dtype="U4"))}
+        )
+        reference = xr.DataArray(
+            np.zeros(2), dims=("x",), coords={"aux": ("x", np.array(["x", "y"], dtype="U8"))}
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert _codes_for(report, "aux") == [StructuralCode.COORDINATE_DTYPE]
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+
+    def test_coordinate_temporal_unit_difference_withholds_scan(self) -> None:
+        actual = xr.DataArray(
+            np.zeros(2),
+            dims=("t",),
+            coords={"aux": ("t", np.array(["2020-01-01", "2020-01-02"], dtype="M8[s]"))},
+        )
+        reference = xr.DataArray(
+            np.zeros(2),
+            dims=("t",),
+            coords={"aux": ("t", np.array(["2020-01-01", "2020-01-02"], dtype="M8[ns]"))},
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert _codes_for(report, "aux") == [StructuralCode.COORDINATE_DTYPE]
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+
+    def test_coordinate_shape_difference_is_recorded_and_withholds_scan(self) -> None:
+        actual = xr.DataArray(np.zeros(2), dims=("x",), coords={"x": [0.0, 1.0]})
+        reference = xr.DataArray(np.zeros(3), dims=("x",), coords={"x": [0.0, 1.0, 2.0]})
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert StructuralCode.SHAPE in _codes(report)
+        assert StructuralCode.COORDINATE_SHAPE in _codes_for(report, "x")
+        assert report.numeric_scan_complete is False
+        assert report.counts is None
+
+    def test_long_dimension_names_in_coordinate_dimensions_message_are_bounded(self) -> None:
+        dim_a = "dim_a_" + "a" * 500
+        dim_b = "dim_b_" + "b" * 500
+        actual = xr.DataArray(
+            np.zeros((2, 2)), dims=(dim_a, dim_b), coords={"aux": (dim_a, [1.0, 2.0])}
+        )
+        reference = xr.DataArray(
+            np.zeros((2, 2)), dims=(dim_a, dim_b), coords={"aux": (dim_b, [1.0, 2.0])}
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            i for i in report.structural_issues if i.code is StructuralCode.COORDINATE_DIMENSIONS
+        )
+        assert dim_a not in issue.message
+        assert dim_b not in issue.message
+        assert "truncated from 506 characters" in issue.message
+        assert len(issue.message) < 1000
+
+    def test_scalar_coordinate_difference_reports_empty_first_index(self) -> None:
+        actual = xr.DataArray(np.zeros(2), dims=("x",), coords={"lev": 500.0})
+        reference = xr.DataArray(np.zeros(2), dims=("x",), coords={"lev": 600.0})
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        issue = next(
+            i for i in report.structural_issues if i.code is StructuralCode.COORDINATE_VALUES
+        )
+        assert issue.first_index == ()
+        assert issue.actual is not None and issue.actual.value == 500.0
+        assert issue.reference is not None and issue.reference.value == 600.0
+        assert report.numeric_scan_complete is False
+
+    def test_non_monotonic_and_boolean_and_uint64_coordinates(self) -> None:
+        actual = xr.DataArray(
+            np.array([1.0, 2.0, 3.0]),
+            dims=("x",),
+            coords={
+                "x": np.array([30.0, 10.0, 20.0]),
+                "flag": ("x", np.array([True, False, True])),
+                "big_id": ("x", np.array([0, 2**63 + 7, 2**64 - 1], dtype=np.uint64)),
+            },
+        )
+        assert sciresult.compare(actual, actual.copy(), **ZERO).status is ComparisonStatus.MATCH
+
+    def test_fortran_order_2d_auxiliary_coordinate_reports_c_order_first_index(self) -> None:
+        c1 = np.asfortranarray(np.arange(6.0).reshape(2, 3))
+        c2 = c1.copy(order="F")
+        c2[1, 0] = -1.0
+        c2[0, 2] = -2.0
+        actual = xr.DataArray(np.zeros((2, 3)), dims=("y", "x"), coords={"aux": (("y", "x"), c1)})
+        reference = xr.DataArray(
+            np.zeros((2, 3)), dims=("y", "x"), coords={"aux": (("y", "x"), c2)}
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            i for i in report.structural_issues if i.code is StructuralCode.COORDINATE_VALUES
+        )
+        # C-order visits (0, 2) before (1, 0), even though the arrays are Fortran-ordered.
+        assert issue.first_index == (0, 2)

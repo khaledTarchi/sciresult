@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-`sciresult` has not been released. There is no released version to support.
+The current release is 0.1.0.
 
 | Version | Supported |
 | --- | --- |

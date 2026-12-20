@@ -42,9 +42,9 @@ Each `FailureExample` carries exactly one `FailureKind`:
 | Kind | Meaning |
 | --- | --- |
 | `finite_tolerance` | both finite, discrepancy exceeded the allowance |
-| `nan_position_mismatch` | one side NaN, the other not |
-| `nan_rejected` | both NaN, `equal_nan=False` |
-| `infinity_mismatch` | infinities that do not agree, or an infinity against a finite value |
+| `nan_position` | one side NaN, the other not |
+| `nan_policy` | both NaN, `equal_nan=False` |
+| `infinity` | infinities that do not agree, or an infinity against a finite value |
 
 The finite fields of an example (`absolute_error`, `allowed_error`, `score`,
 `score_saturated`) are populated only for `finite_tolerance`. For every other
@@ -96,7 +96,7 @@ Examples are ranked worst-first by kind, then by score, then by position. The
 kind ordering is a fixed severity order:
 
 ```text
-nan_position_mismatch > nan_rejected > infinity_mismatch > finite_tolerance
+nan_position > nan_policy > infinity > finite_tolerance
 ```
 
 A NaN in a position that should hold a number is a more serious finding than a
@@ -146,12 +146,12 @@ label.truncated       # False
 label.original_length # None, because nothing was truncated
 ```
 
-Kinds are `INTEGER`, `FLOAT`, `DATETIME`, `TIMEDELTA`, `BYTES`, `TEXT`, and
-`POSITION`. `POSITION` is what you get for a dimension with no coordinate
-variable, where the label is the integer offset. The kind is kept separate from
-the value so a rendered label is never mistaken for a parsed one. For a temporal
-coordinate, `dtype_unit` carries the unit that is part of the structural
-comparison; it is `None` for numeric and text labels.
+Kinds are `BOOLEAN`, `INTEGER`, `FLOAT`, `STRING`, `BYTES`, `DATETIME`,
+`TIMEDELTA`, and `POSITION`. `POSITION` is what you get for a dimension with no
+coordinate variable, where the label is the integer offset. The kind is kept
+separate from the value so a rendered label is never mistaken for a parsed one.
+For a temporal coordinate, `dtype_unit` carries the unit that is part of the
+structural comparison; it is `None` for numeric, boolean, and text labels.
 
 ## Duplicate labels
 
@@ -172,10 +172,12 @@ than a label ambiguity.
 
 ## Truncation
 
-Label values longer than 100 characters are truncated with a `...` suffix, and
-the entry is marked `truncated=True`. Truncation is announced, never silent, and
-it applies to display only: the values in `report.counts`,
-`max_finite_absolute_error`, and every score are exact.
+Label values longer than 256 characters are truncated for display and the entry
+is marked `truncated=True` with `original_length` set to the true length. The
+last rendered line carries an explicit `[truncated from N characters]` marker;
+there is no `...` suffix. Truncation is announced, never silent, and it applies
+to display only: the values in `report.counts`, `max_finite_absolute_error`, and
+every score are exact.
 
 `max_examples` (default 5) caps the retained examples. It changes neither the
 verdict nor the counts nor the maximum error, so a caller can raise it for a
@@ -214,6 +216,7 @@ status: different (numerical difference)
 actual: name=run_b dims=(time,) shape=(3,) dtype=<f8
 reference: name=run_a dims=(time,) shape=(3,) dtype=<f8
 options: rtol=1e-07 atol=1e-12 equal_nan=False max_examples=5
+relation: abs(actual - reference) <= atol + rtol * abs(reference) (reference-relative; not symmetric)
 
 structural issues: 0
   structure is compatible

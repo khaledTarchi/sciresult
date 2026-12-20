@@ -15,7 +15,13 @@ Categories are kept distinct because they have different consequences for you:
 
 ## [Unreleased]
 
-Nothing released yet. The version below is the development version.
+Nothing yet.
+
+## [0.1.0] - 2026-10-04
+
+First release. Strict, coordinate-aware comparison of two Xarray `DataArray`
+values, with deterministic bounded diagnostics. Distributed under the MIT
+licence, copyright (c) 2026 Khaled Tarchi.
 
 ### Added
 
@@ -32,6 +38,8 @@ Nothing released yet. The version below is the development version.
   verdict and no count.
 - Plain-text rendering, strict JSON-safe encoding, and typed machine-readable
   error codes on every exception.
+- `ComparisonReport.to_json()`, the JSON-safe string produced from `to_dict()`,
+  so `json.loads(report.to_json())` equals `report.to_dict()`.
 - Public record types (`ComparisonReport`, `PairCounts`, `StructuralIssue`,
   `FailureExample`, `LocatedMetric`, `LabelValue`) with validated invariants,
   frozen and slotted.
@@ -44,12 +52,15 @@ Nothing released yet. The version below is the development version.
 - Test suite of unit, property-based, and differential tests, including an
   independent scalar oracle in `tests/oracles.py`.
 
-### Numerical semantics
+### API changes
 
 - `FailureExample.exceedance` renamed to `FailureExample.score`, which is the
   documented dimensionless ratio `absolute_error / allowed_error`. The name was
   changed because "exceedance" invites reading it as a multiple of the
   allowance, which it is not.
+
+### Numerical semantics
+
 - A positive allowance whose quotient overflows binary64 reports
   `score=+inf` with `score_saturated=True`: the exact-real ratio is finite, so
   ranking by computed score is not ranking by exact-real ratio, and the report
@@ -59,8 +70,27 @@ Nothing released yet. The version below is the development version.
   ranking exactly as they tie here. The report describes this infinity as
   intentional rather than as overflow.
 
+### Compatibility
+
+- Declared minimums are Python 3.11, NumPy 2.0, and Xarray 2025.1.2. Verified on
+  Python 3.12.10 with NumPy 2.0.2 and Xarray 2026.9.0. The floor is set by two
+  behaviours the tests pin: the default integer width is platform-stable only
+  from NumPy 2.0, and non-nanosecond temporal coordinate units survive
+  construction only from Xarray 2025.1.2. See
+  [docs/release.md](docs/release.md) for exactly which combinations have been
+  executed.
+- The lowest-dependency CI job installs the pinned floors in their own step,
+  separate from the extras, so the floor is exercised rather than silently
+  upgraded. NumPy 2.0 has no wheel for Python 3.13, so that one cell is excluded
+  and the floor is run on Python 3.11 and 3.12.
+- No licence was previously granted, so no earlier version exists, no version is
+  superseded, and there is nothing for existing users to reconcile.
+
 ### Fixed
 
+- The maximum finite absolute error was read through a no-argument NumPy method
+  call that current NumPy stubs reject, which failed the strict type check on
+  newer NumPy. It is now computed with `numpy.max`.
 - A NaN paired with an infinity was counted in both the NaN-position and the
   infinity category, so the categories summed to more than the number of pairs.
   Infinity classification now excludes any pair containing a NaN.
@@ -72,7 +102,17 @@ Nothing released yet. The version below is the development version.
 - Structural differences in the data dtype or a guarded attribute no longer
   suppress the numerical scan, because neither changes which positions pair
   with which. Counts and examples are now reported for those inputs instead of
-  being withheld.
+  being withheld. Coordinate dimension, shape, and dtype mismatches continue to
+  withhold the numerical scan because coordinate correspondence cannot be
+  established without equal representations.
+- Per-block candidate selection filters and partitions failing pairs in NumPy
+  before creating `Candidate` objects, removing the per-failure Python overhead
+  on dense-failure and all-NaN workloads while preserving exact ranking.
+- Tightened model invariants on `FailureExample`, `LocatedMetric`, and
+  `ComparisonReport` (nonnegative indices, dimension/rank agreement, `equal_nan`
+  and `max_finite_absolute_error` consistency), bounded long dimension names in
+  `coordinate_dimensions` messages and unlabelled-dimension notes, and rendered
+  `NaT` temporal labels cleanly as `NaT (<unit>)`.
 - A non-numeric `name` attribute is reported with the role-prefixed code
   `actual_name_not_text` rather than a generic type error.
 - Coordinate dtype fields report the exact `dtype.str`, including byte order,
@@ -95,20 +135,6 @@ is one place to look. The most important: two reports built from separate
 equality compares floating-point payloads and `NaN != NaN`. Comparing a report
 with itself does return `True`, because CPython short-circuits tuple comparison on
 identical objects. Compare `report.to_dict()` or `report.format()` instead.
-
-## [0.1.0] - 2026-10-03
-
-First release. Strict, coordinate-aware comparison of two Xarray `DataArray`
-values, with deterministic bounded diagnostics. Distributed under the MIT
-licence, copyright (c) 2026 Khaled Tarchi.
-
-### Compatibility
-
-Verified on Python 3.12.10 with NumPy 2.0.2 and Xarray 2026.9.0. Declared
-minimums are Python 3.11, NumPy 1.26, and Xarray 2024.10.0; see
-[docs/release.md](docs/release.md) for exactly which combinations have been
-executed. No licence was previously granted, so no earlier version exists, no
-version is superseded, and there is nothing for existing users to reconcile.
 
 [Unreleased]: https://github.com/khaledTarchi/sciresult/compare/main...HEAD
 [0.1.0]: https://github.com/khaledTarchi/sciresult/releases/tag/0.1.0

@@ -1,8 +1,12 @@
 """Deterministic structural comparison of two admitted inputs.
 
 Structure is compared before any numerical evaluation, in a fixed rule order.
-A structural difference stops the comparison: no numerical scan runs, and no
-numerical counts or extrema are reported.
+Any structural difference that breaks one-to-one position correspondence
+(dimensions, shape, coordinate names/dimensions/shape/dtype/values, or index
+presence/values) withholds the numerical scan so no counts or extrema are
+reported. Differences in declared data dtype or guarded attributes leave
+positions paired one to one, so those reports record the structural issue and
+still run the numerical scan.
 
 There is no broadcasting, transposition, alignment, reindexing, sorting,
 interpolation, coordinate conversion, calendar conversion, or dtype promotion
@@ -38,7 +42,43 @@ __all__ = [
 
 _MAX_STRUCTURAL_EXAMPLES: Final = 20
 _MAX_DISPLAY_CHARACTERS: Final = 256
+_MAX_NAMES_IN_MESSAGE: Final = 8
 _COORDINATE_BLOCK_SIZE: Final = 65_536
+
+
+def _bounded_name(name: str) -> str:
+    """Bound one user-supplied name for a structural message or field."""
+    if len(name) <= _MAX_DISPLAY_CHARACTERS:
+        return name
+    return f"{name[:_MAX_DISPLAY_CHARACTERS]}... [truncated from {len(name)} characters]"
+
+
+def _display_names(names: tuple[str, ...] | list[str]) -> str:
+    """Render a bounded, repr-like tuple of user-supplied names."""
+    shown = list(names[:_MAX_NAMES_IN_MESSAGE])
+    rendered = ", ".join(repr(_bounded_name(name)) for name in shown)
+    omitted = len(names) - len(shown)
+    if omitted:
+        rendered += f", ... ({omitted} more name(s) omitted)"
+    if len(shown) == 1 and not omitted:
+        rendered += ","
+    return "(" + rendered + ")"
+
+
+def _display_name_list(names: list[str]) -> str:
+    """Render a bounded repr-like list of user-supplied names."""
+    shown = names[:_MAX_NAMES_IN_MESSAGE]
+    rendered = ", ".join(repr(_bounded_name(name)) for name in shown)
+    omitted = len(names) - len(shown)
+    if omitted:
+        rendered += f", ... ({omitted} more name(s) omitted)"
+    return "[" + rendered + "]"
+
+
+def _display_name(name: str) -> str:
+    """Render one bounded, repr-like user-supplied name."""
+    return repr(_bounded_name(name))
+
 
 _LABEL_KINDS: Final[dict[str, LabelKind]] = {
     "b": LabelKind.BOOLEAN,
@@ -84,12 +124,14 @@ class StructureResult:
     def correspondence_preserved(self) -> bool:
         """Whether element *i* still denotes the same quantity on both sides.
 
-        A declared width or guarded-attribute difference does not break the
-        one-to-one correspondence between positions, so the numerical scan is
-        still meaningful and is performed. Any difference in dimensions, shape,
-        coordinate names, coordinate values, index presence, or index values
-        means the two sides label different quantities, and comparing
-        corresponding positions would silently align them.
+        A declared data-width or guarded-attribute difference does not break
+        the one-to-one correspondence between positions, so the numerical scan
+        is still meaningful and is performed. Any difference in dimensions,
+        shape, coordinate names, coordinate dimensions, coordinate shape,
+        coordinate dtype/unit, coordinate values, index presence, or index
+        values either means the two sides label different quantities or
+        prevents verifying coordinate equality, so the numerical scan is
+        withheld.
         """
         return self.correspondence_breaks == 0
 
@@ -99,6 +141,9 @@ _CORRESPONDENCE_CODES: Final[frozenset[StructuralCode]] = frozenset(
         StructuralCode.DIMENSIONS,
         StructuralCode.SHAPE,
         StructuralCode.COORDINATE_NAMES,
+        StructuralCode.COORDINATE_DIMENSIONS,
+        StructuralCode.COORDINATE_SHAPE,
+        StructuralCode.COORDINATE_DTYPE,
         StructuralCode.COORDINATE_VALUES,
         StructuralCode.INDEX_PRESENCE,
         StructuralCode.INDEX_VALUES,
@@ -162,8 +207,9 @@ def _compare_dimensions(
             code=StructuralCode.DIMENSIONS,
             coordinate_name=None,
             message=(
-                f"actual dimensions {actual.dimensions} differ from reference dimensions "
-                f"{reference.dimensions}; no transposition or renaming was performed"
+                f"actual dimensions {_display_names(actual.dimensions)} differ from "
+                f"reference dimensions {_display_names(reference.dimensions)}; "
+                "no transposition or renaming was performed"
             ),
         )
     )
@@ -216,7 +262,8 @@ def _compare_coordinate_names(
             coordinate_name=None,
             message=(
                 f"coordinate names differ: "
-                f"actual only {only_actual}, reference only {only_reference}"
+                f"actual only {_display_name_list(only_actual)}, "
+                f"reference only {_display_name_list(only_reference)}"
             ),
         )
     )
@@ -250,8 +297,9 @@ def compare_coordinate(
                 code=StructuralCode.COORDINATE_DIMENSIONS,
                 coordinate_name=actual.name,
                 message=(
-                    f"coordinate {actual.name!r} actual dimensions {actual.dimensions} differ "
-                    f"from reference dimensions {reference.dimensions}"
+                    f"coordinate {_display_name(actual.name)} actual dimensions "
+                    f"{_display_names(actual.dimensions)} differ from reference dimensions "
+                    f"{_display_names(reference.dimensions)}"
                 ),
             ),
         )
@@ -263,8 +311,8 @@ def compare_coordinate(
                 code=StructuralCode.COORDINATE_SHAPE,
                 coordinate_name=actual.name,
                 message=(
-                    f"coordinate {actual.name!r} actual shape {actual.shape} differs from "
-                    f"reference shape {reference.shape}"
+                    f"coordinate {_display_name(actual.name)} actual shape {actual.shape} "
+                    f"differs from reference shape {reference.shape}"
                 ),
             )
         )
@@ -275,8 +323,8 @@ def compare_coordinate(
                 code=StructuralCode.COORDINATE_DTYPE,
                 coordinate_name=actual.name,
                 message=(
-                    f"coordinate {actual.name!r} actual dtype {actual.dtype.str} is not the same "
-                    f"representation as reference dtype {reference.dtype.str}"
+                    f"coordinate {_display_name(actual.name)} actual dtype {actual.dtype.str} "
+                    f"is not the same representation as reference dtype {reference.dtype.str}"
                 ),
             )
         )
@@ -294,7 +342,7 @@ def compare_coordinate(
                 code=StructuralCode.COORDINATE_VALUES,
                 coordinate_name=actual.name,
                 message=(
-                    f"coordinate {actual.name!r} values differ at logical index "
+                    f"coordinate {_display_name(actual.name)} values differ at logical index "
                     f"{first_difference}; the original values are recorded alongside this message"
                 ),
                 first_index=first_difference,
@@ -448,8 +496,9 @@ def _compare_indexes(actual: InputView, reference: InputView, collector: _IssueC
                 code=StructuralCode.INDEX_PRESENCE,
                 coordinate_name=None,
                 message=(
-                    f"index presence differs: actual indexed dimensions {sorted(actual_dims)}, "
-                    f"reference indexed dimensions {sorted(reference_dims)}"
+                    f"index presence differs: actual indexed dimensions "
+                    f"{_display_name_list(sorted(actual_dims))}, reference indexed dimensions "
+                    f"{_display_name_list(sorted(reference_dims))}"
                 ),
             )
         )
@@ -465,8 +514,8 @@ def _compare_indexes(actual: InputView, reference: InputView, collector: _IssueC
                     code=StructuralCode.INDEX_VALUES,
                     coordinate_name=dimension,
                     message=(
-                        f"index values for dimension {dimension!r} differ according to the "
-                        "supported public index equality operation"
+                        f"index values for dimension {_display_name(dimension)} differ "
+                        "according to the supported public index equality operation"
                     ),
                 )
             )
@@ -503,7 +552,11 @@ def _compare_guarded_entry(
     attributes: tuple[tuple[str, str | None, str | None], ...],
     collector: _IssueCollector,
 ) -> None:
-    where = "data variable" if coordinate_name is None else f"coordinate {coordinate_name!r}"
+    where = (
+        "data variable"
+        if coordinate_name is None
+        else f"coordinate {_display_name(coordinate_name)}"
+    )
     for attribute, actual_value, reference_value in attributes:
         _compare_guarded_value(
             attribute,

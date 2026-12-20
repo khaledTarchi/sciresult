@@ -129,7 +129,23 @@ class TestReportTextInvariants:
             **ZERO,
         )
         assert report.numeric_scan_complete is True
-        assert "numerical scan: complete" in format_report(report)
+        text = format_report(report)
+        assert "numerical scan: complete" in text
+        # The status line must not claim that scanning was withheld merely
+        # because a structural issue was recorded.
+        assert "numerical scanning was performed" in text
+        assert "numerical scanning was not performed" not in text
+
+    def test_the_report_states_the_reference_relative_relation(self) -> None:
+        report = sciresult.compare(
+            xr.DataArray(np.array([1.0]), dims=("x",)),
+            xr.DataArray(np.array([1.0]), dims=("x",)),
+            **ZERO,
+        )
+        text = format_report(report)
+        assert "abs(actual - reference) <= atol + rtol * abs(reference)" in text
+        assert "reference-relative" in text
+        assert "not symmetric" in text
 
     def test_a_zero_allowance_score_is_presented_as_intentional(self) -> None:
         report = sciresult.compare(
@@ -188,6 +204,67 @@ class TestReportTextInvariants:
         )
         assert len(report.examples) == 2
         assert "cap 2" in format_report(report)
+
+    def test_a_long_label_key_is_bounded_in_the_text(self) -> None:
+        name = "dimension_" + "d" * 500
+        values = np.array([0.0, 1.0])
+        actual = xr.DataArray(values, dims=(name,), coords={name: [10.0, 20.0]})
+        reference = xr.DataArray(np.zeros(2), dims=(name,), coords={name: [10.0, 20.0]})
+        report = sciresult.compare(actual, reference, **ZERO)
+        text = format_report(report)
+        assert name not in text
+        assert max(len(line) for line in text.splitlines()) < 1000
+
+    def test_a_long_unlabelled_dimension_name_is_bounded_in_notes(self) -> None:
+        name = "unlabelled_" + "u" * 500
+        actual = xr.DataArray(np.array([0.0, 1.0]), dims=(name,))
+        reference = xr.DataArray(np.zeros(2), dims=(name,))
+        report = sciresult.compare(actual, reference, **ZERO)
+        text = format_report(report)
+        assert name not in text
+        assert all(len(note) < 1000 for note in report.notes)
+        assert max(len(line) for line in text.splitlines()) < 1000
+
+    def test_boolean_and_truncated_bytes_labels_render_and_encode_cleanly(self) -> None:
+        raw_bytes = np.array([b"\xff\xfe" * 120, b"ok"], dtype="S240")
+        actual = xr.DataArray(
+            np.array([[1.0, 0.0], [0.0, 0.0]]),
+            dims=("flag", "blob"),
+            coords={"flag": np.array([True, False]), "blob": raw_bytes},
+        )
+        reference = xr.DataArray(
+            np.zeros((2, 2)),
+            dims=("flag", "blob"),
+            coords={"flag": np.array([True, False]), "blob": raw_bytes.copy()},
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        text = report.format()
+        assert "base64:" in text
+        assert "[truncated from 320 characters]" in text
+        payload = json.loads(report.to_json())
+        assert payload["examples"][0]["labels"]["flag"] == {"kind": "boolean", "value": True}
+        assert payload["examples"][0]["labels"]["blob"]["kind"] == "truncated_string"
+        assert payload["examples"][0]["labels"]["blob"]["label_kind"] == "bytes"
+
+    def test_nat_temporal_label_renders_as_nat_and_keeps_exact_ticks(self) -> None:
+        actual = xr.DataArray(
+            np.array([1.0, 2.0]),
+            dims=("t",),
+            coords={"t": np.array(["NaT", "2020-01-01"], dtype="M8[ns]")},
+        )
+        reference = xr.DataArray(
+            np.array([9.0, 2.0]),
+            dims=("t",),
+            coords={"t": np.array(["NaT", "2020-01-01"], dtype="M8[ns]")},
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        assert '{t="NaT (ns)"}' in report.format()
+        payload = json.loads(report.to_json())
+        assert payload["examples"][0]["labels"]["t"] == {
+            "kind": "datetime",
+            "ticks": -(1 << 63),
+            "unit": "ns",
+        }
 
     def test_a_truncated_label_is_marked_in_the_text(self) -> None:
         long_text = "a" * 500

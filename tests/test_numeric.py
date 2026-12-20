@@ -71,6 +71,14 @@ class TestToleranceRelation:
         assert example.allowed_error == pytest.approx(1.0)
         assert example.absolute_error == pytest.approx(999.0)
 
+    def test_the_relation_is_reference_relative_and_not_symmetric(self) -> None:
+        # allowance = 0.1 * |reference|. Forward: |100 - 110.5| = 10.5 <= 11.05.
+        # Reversed: the reference is 100, so the allowance is 10, and 10.5 > 10.
+        forward = sciresult.compare(_array([100.0]), _array([110.5]), rtol=0.1, atol=0.0)
+        reverse = sciresult.compare(_array([110.5]), _array([100.0]), rtol=0.1, atol=0.0)
+        assert forward.status is ComparisonStatus.MATCH
+        assert reverse.status is ComparisonStatus.DIFFERENT
+
     def test_zero_tolerance_requires_exact_equality(self) -> None:
         # The next representable binary64 above 1.0.
         report = sciresult.compare(_array([1.0]), _array([float(np.nextafter(1.0, 2.0))]), **ZERO)
@@ -329,6 +337,9 @@ class TestDiagnosticRanking:
         assert example.score == math.inf
         assert example.score_saturated is True
         assert any("saturated" in note for note in report.notes)
+        assert sciresult.numeric.diagnostic_score(1.0, 5e-324) == (math.inf, True)
+        assert sciresult.numeric.diagnostic_score(1.0, 0.0) == (math.inf, False)
+        assert sciresult.numeric.diagnostic_score(10.0, 2.0) == (5.0, False)
 
     def test_max_examples_caps_examples_without_changing_counts(self) -> None:
         actual = _array(list(range(1, 21)))
@@ -544,3 +555,145 @@ class TestDifferentialAgainstOracle:
         assert expected.max_absolute_value is not None
         assert metric.value == pytest.approx(expected.max_absolute_value)
         assert metric.flat_index == expected.max_absolute_index
+
+
+class TestAdversarialFloatingPointAndBlockBoundaries:
+    def test_overflow_in_allowance_addition_raises(self) -> None:
+        # rtol * |reference| = 7.5e307 (finite), but atol + 7.5e307 overflows binary64.
+        with pytest.raises(sciresult.ComparisonArithmeticError) as info:
+            sciresult.compare(_array([1.5e308]), _array([1.5e308]), rtol=0.5, atol=1.5e308)
+        assert info.value.code == "finite_arithmetic_overflow"
+
+    def test_near_overflow_non_overflowing_pairs_succeed(self) -> None:
+        report = sciresult.compare(
+            _array([1e308, -1e308]), _array([5e307, -5e307]), rtol=1.0, atol=0.0
+        )
+        assert report.status is ComparisonStatus.MATCH
+        metric = report.max_finite_absolute_error
+        assert metric is not None
+        assert metric.value == pytest.approx(5e307)
+
+    def test_float32_extreme_opposite_signs_do_not_overflow_in_binary64(self) -> None:
+        f32_max = np.finfo(np.float32).max
+        report = sciresult.compare(
+            _array([f32_max], dtype=np.float32),
+            _array([-f32_max], dtype=np.float32),
+            rtol=0.0,
+            atol=0.0,
+        )
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert report.examples[0].absolute_error == pytest.approx(2.0 * float(f32_max))
+
+    def test_float32_subnormal_values_are_compared_losslessly(self) -> None:
+        sub = np.nextafter(np.float32(0.0), np.float32(1.0))
+        report = sciresult.compare(
+            _array([sub], dtype=np.float32),
+            _array([0.0], dtype=np.float32),
+            rtol=0.0,
+            atol=0.0,
+        )
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert report.examples[0].absolute_error == float(sub)
+
+    def test_signaling_nan_is_classified_without_raising_invalid(self) -> None:
+        import struct  # noqa: PLC0415
+
+        snan = struct.unpack(">d", bytes.fromhex("7ff0000000000001"))[0]
+        one_sided = sciresult.compare(_array([snan]), _array([1.0]), **ZERO)
+        assert _counts(one_sided).nan_position_mismatches == 1
+        both_accepted = sciresult.compare(
+            _array([snan]), _array([snan]), rtol=0.0, atol=0.0, equal_nan=True
+        )
+        assert both_accepted.status is ComparisonStatus.MATCH
+        assert _counts(both_accepted).matching_nan_pairs == 1
+
+    def test_read_only_and_zero_stride_broadcast_arrays_are_supported(self) -> None:
+        ro = np.array([1.0, 2.0, 3.0])
+        ro.flags.writeable = False
+        broadcast = np.broadcast_to(np.array([1.0]), (3,))
+        report = sciresult.compare(
+            xr.DataArray(ro, dims=("x",)),
+            xr.DataArray(broadcast, dims=("x",)),
+            **ZERO,
+        )
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert _counts(report).finite_failures == 2
+
+    def test_2d_and_3d_fortran_and_transposed_layouts_match_contiguous_exactly(
+        self, set_block_size: Callable[[int], None]
+    ) -> None:
+        rng = np.random.default_rng(2026)
+        a_c = rng.normal(size=(5, 7, 3))
+        r_c = a_c + rng.normal(scale=0.1, size=(5, 7, 3))
+        a_c[2, 4, 1] = np.nan
+        r_c[4, 1, 2] = np.inf
+        coords = {
+            "z": np.arange(5, dtype=np.int64),
+            "y": np.linspace(-1.0, 1.0, 7),
+            "x": np.array(["a", "b", "c"]),
+        }
+        set_block_size(11)
+        baseline = sciresult.compare(
+            xr.DataArray(a_c, dims=("z", "y", "x"), coords=coords),
+            xr.DataArray(r_c, dims=("z", "y", "x"), coords=coords),
+            rtol=1e-2,
+            atol=1e-3,
+            max_examples=10,
+        )
+        for a_var, r_var in (
+            (np.asfortranarray(a_c), np.asfortranarray(r_c)),
+            (np.ascontiguousarray(a_c.transpose(2, 0, 1)).transpose(1, 2, 0), r_c),
+        ):
+            variant = sciresult.compare(
+                xr.DataArray(a_var, dims=("z", "y", "x"), coords=coords),
+                xr.DataArray(r_var, dims=("z", "y", "x"), coords=coords),
+                rtol=1e-2,
+                atol=1e-3,
+                max_examples=10,
+            )
+            assert variant.to_dict() == baseline.to_dict()
+            assert variant.format() == baseline.format()
+
+    @pytest.mark.parametrize("max_examples", [0, 1, 2, 5, 17, 100])
+    def test_dense_ties_and_mixed_categories_are_block_size_invariant(
+        self, max_examples: int, set_block_size: Callable[[int], None]
+    ) -> None:
+        # Deliberately plant ties, saturated scores, zero-allowance infinities,
+        # and all nonfinite categories across multiple irregular block boundaries.
+        n = 137
+        actual = np.full(n, 2.0, dtype=np.float64)
+        reference = np.zeros(n, dtype=np.float64)
+        # Higher scores and ties scattered across blocks
+        actual[10] = 5.0
+        actual[50] = 5.0
+        actual[90] = 5.0
+        actual[130] = 10.0
+        actual[3] = np.nan
+        reference[3] = np.nan
+        actual[71] = np.nan
+        reference[71] = 1.0
+        actual[111] = np.inf
+        reference[111] = -np.inf
+
+        expected = oracles.oracle_compare(
+            actual.tolist(), reference.tolist(), rtol=0.0, atol=1.0, equal_nan=False
+        )
+        baseline_dict = None
+        for bsize in (1, 2, 7, 16, 64, 137, 512):
+            set_block_size(bsize)
+            report = sciresult.compare(
+                _array(actual),
+                _array(reference),
+                rtol=0.0,
+                atol=1.0,
+                equal_nan=False,
+                max_examples=max_examples,
+            )
+            assert report.to_dict()["counts"]["total"] == expected[0].counts["total"]
+            assert [(e.kind.value, e.flat_index) for e in report.examples] == [
+                (c.kind, c.flat_index) for c in expected[1][:max_examples]
+            ]
+            if baseline_dict is None:
+                baseline_dict = report.to_dict()
+            else:
+                assert report.to_dict() == baseline_dict

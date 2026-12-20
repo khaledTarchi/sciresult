@@ -36,10 +36,6 @@ except ModuleNotFoundError:  # pragma: no cover - convenience for a bare checkou
 DEFAULT_SIZE = 1_000_000
 
 
-def _array(values: np.ndarray) -> xr.DataArray:
-    return xr.DataArray(values, dims=("x",))
-
-
 def compact_equal(
     actual: np.ndarray, reference: np.ndarray, rtol: float, atol: float, equal_nan: bool
 ) -> bool:
@@ -59,12 +55,20 @@ def upstream_assertion(actual: xr.DataArray, reference: xr.DataArray) -> None:
 
 
 def _scenario(
-    name: str, actual: np.ndarray, reference: np.ndarray, rtol: float, atol: float
+    name: str,
+    actual: np.ndarray,
+    reference: np.ndarray,
+    rtol: float,
+    atol: float,
+    *,
+    repeat: int,
+    coords: dict[str, object] | None = None,
 ) -> dict[str, object]:
     equal_nan = False
-    left, right = _array(actual), _array(reference)
+    left = xr.DataArray(actual, dims=("x",), coords=coords)
+    right = xr.DataArray(reference, dims=("x",), coords=coords)
 
-    def timed(call: Callable[[], object], repeat: int = 3) -> float:
+    def timed(call: Callable[[], object]) -> float:
         durations = []
         for _ in range(repeat):
             start = time.perf_counter()
@@ -127,27 +131,34 @@ def build_scenarios(size: int) -> list[tuple[str, np.ndarray, np.ndarray, float,
     return scenarios
 
 
-def _coordinate_heavy(size: int) -> tuple[np.ndarray, np.ndarray]:
+def _coordinate_heavy(size: int) -> tuple[np.ndarray, np.ndarray, dict[str, object]]:
     """Identical values carrying several coordinates, so the cost is in labels."""
     rng = np.random.default_rng(7)
     values = rng.normal(size=size)
     axis = np.arange(size)
-    coordinates = {
+    coordinates: dict[str, object] = {
         "x": axis.astype(np.float64),
         "station_id": ("x", (axis % 97).astype(np.int64)),
         "quality": ("x", np.linspace(0.0, 1.0, size)),
         "flag": ("x", (axis % 2).astype(np.int8)),
     }
-    warmed = xr.DataArray(values, dims=("x",), coords=coordinates)
-    assert warmed.sizes["x"] == size
-    return values, values.copy()
+    return values, values.copy(), coordinates
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--size", type=int, default=DEFAULT_SIZE)
-    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=3,
+        help="timing repetitions per call; the minimum is reported",
+    )
     args = parser.parse_args()
+    if args.size < 1:
+        parser.error("--size must be positive")
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
 
     print(f"sciresult benchmark, numpy {np.__version__}, xarray {xr.__version__}")
     print(f"elements per scenario: {args.size:,}\n")
@@ -160,7 +171,7 @@ def main() -> int:
 
     rows = []
     for name, actual, reference, rtol, atol in build_scenarios(args.size):
-        row = _scenario(name, actual, reference, rtol, atol)
+        row = _scenario(name, actual, reference, rtol, atol, repeat=args.repeat)
         rows.append(row)
         print(
             f"{row['scenario']:<26}{row['elements']:>12,}{row['diagnostic_s']:>13.4f}"
@@ -168,8 +179,16 @@ def main() -> int:
             f"{row['upstream_s']:>10.4f}{row['ratio_vs_compact']:>8.1f}"
         )
 
-    values, values_copy = _coordinate_heavy(min(args.size, 200_000))
-    row = _scenario("coordinate-heavy", values, values_copy, 1e-7, 1e-12)
+    values, values_copy, coordinates = _coordinate_heavy(min(args.size, 200_000))
+    row = _scenario(
+        "coordinate-heavy",
+        values,
+        values_copy,
+        1e-7,
+        1e-12,
+        repeat=args.repeat,
+        coords=coordinates,
+    )
     print(
         f"{row['scenario']:<26}{row['elements']:>12,}{row['diagnostic_s']:>13.4f}"
         f"{row['format_s']:>10.4f}{row['compact_s']:>10.4f}"
@@ -182,11 +201,10 @@ def main() -> int:
     print("  capping, label extraction, or rendering. Being slower is expected.")
     print("- `upstream` is xr.testing.assert_equal and raises on any difference,")
     print("  so it is only timed where the inputs match.")
-    print("- Rows where every pair fails are dominated by building one bounded")
-    print("  diagnostic object per failure, so their cost tracks the failure count")
-    print("  rather than the array size. That cost is linear in the number of")
-    print("  failures, measured at roughly 3.5 microseconds each on this machine,")
-    print("  and is the price of returning Python objects rather than a verdict.")
+    print("- Candidate selection filters and partitions failing pairs per block in")
+    print("  NumPy before constructing at most max_examples Candidate objects per")
+    print("  block, so dense-failure and all-NaN workloads stay linear in element")
+    print("  count without per-failure Python object allocation.")
     print("- Times are the minimum of", args.repeat, "runs on this machine; they are not")
     print("  a performance claim about any other environment.")
     return 0

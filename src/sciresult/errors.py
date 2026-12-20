@@ -45,13 +45,12 @@ class SciResultError(Exception):
 
     REASON: ClassVar[str] = "sciresult_error"
 
-    code: str = "unspecified"
+    code: str
 
     def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
         self.message = message
-        if code is not None:
-            self.code = code
+        self.code = self.REASON if code is None else code
 
 
 class InvalidComparisonArgument(SciResultError):  # noqa: N818 - name fixed by the API contract

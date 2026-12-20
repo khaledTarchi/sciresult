@@ -24,12 +24,28 @@ report.status            # <ComparisonStatus.MATCH: 'match'>
 
 ## Why not `xr.testing.assert_allclose`?
 
-Upstream Xarray will transpose, align, or broadcast to make two arrays
-comparable. That is helpful right up to the moment it is not: a comparison that
-silently reinterprets your coordinates can report `MATCH` for two arrays that
-are not the same result. `sciresult` is the opposite trade. It refuses anything
-it cannot compare position by position, and when it does compare, it tells you
-exactly which positions disagree and what they were.
+`xr.testing.assert_allclose` is the closest upstream tool, and it is stricter
+than its name suggests: by default it compares coordinates, dimensions, and
+dimension order, and it raises on a structural mismatch rather than aligning.
+`sciresult` is not a replacement for it; it is a different trade for the same
+question.
+
+- **Tolerances are yours to state.** `assert_allclose` silently defaults to
+  `rtol=1e-5, atol=1e-8`. `sciresult.compare` has no default tolerance, so no
+  library default decides how wrong your science may be.
+- **Nonfinite values are their own categories.** `assert_allclose` treats two
+  NaNs as close and folds infinities into the same numeric test. `sciresult`
+  classifies every pair and never compares a NaN or an infinity against a
+  tolerance.
+- **No repair, ever.** With `check_dim_order=False`, `assert_allclose`
+  transposes dimensions to a canonical order. `sciresult` never transposes: a
+  dimension-order difference is a reported structural issue.
+- **Diagnostics, not a diff.** On failure `assert_allclose` raises a single
+  `AssertionError`; `sciresult` returns a report with exact population counts,
+  the worst positions named by coordinate label and error ratio, and a JSON-safe
+  encoding.
+
+What `sciresult` answers that the upstream helper does not:
 
 | Question | `sciresult` |
 | --- | --- |
@@ -46,14 +62,16 @@ exactly which positions disagree and what they were.
 $ pip install sciresult
 ```
 
-Requires Python 3.11 or newer, NumPy 1.26 or newer, and Xarray 2024.10.0 or
+Requires Python 3.11 or newer, NumPy 2.0 or newer, and Xarray 2025.1.2 or
 newer. The package is pure Python, ships `py.typed`, and has no optional
 acceleration dependency.
 
-> **Status: not published.** No license has been selected and the maintainer
-> identity is not yet filled in, so this package is **not** available on PyPI
-> and must not be treated as released. See [docs/release.md](docs/release.md)
-> for exactly what is blocking publication and what has been verified.
+> **Release status.** Version 0.1.0 is licensed under MIT and its wheel and
+> source distribution have been built and verified with `twine check --strict`.
+> Upload to PyPI is performed by `.github/workflows/release.yml`, which is
+> manual by design; see [docs/release.md](docs/release.md) for the exact
+> verification record and the release procedure. Until that upload runs, install
+> from the tagged source or the artifact in `dist/`.
 
 ## The two entry points
 
@@ -96,7 +114,8 @@ read `.status` explicitly.
   total order and capped at `max_examples`. The same inputs always produce the
   same report.
 - **Read-only.** Inputs are never mutated, and the report retains no reference
-  to them.
+  to them. Concurrent comparisons are supported for read-only inputs; mutating
+  an input while a comparison runs is not.
 
 ## What it does not do
 
@@ -130,6 +149,10 @@ Two independent implementations of the numerical specification are compared
 against each other on generated inputs: `src/sciresult/` and
 `tests/oracles.py`. Any disagreement fails the suite, including the case where
 one implementation reports an arithmetic overflow and the other does not.
+
+## Citation
+
+If you use `sciresult` in research, please cite it using [CITATION.cff](CITATION.cff).
 
 ## Licence
 

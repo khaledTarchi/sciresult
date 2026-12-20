@@ -2,9 +2,9 @@
 
 Python allocation tracing is not enough here: NumPy allocates its buffers in
 native code, so ``tracemalloc`` cannot see them. This script therefore reads the
-operating system's peak resident set size for a child process that performs one
-scenario, and reports the growth over a baseline taken after the inputs are
-built but before the comparison starts.
+operating system's peak resident set size in fresh child processes: one builds
+and touches the inputs only, and another also performs one comparison and
+formats its report. The growth is the difference between those two peaks.
 
 Run it directly::
 
@@ -105,7 +105,7 @@ import sciresult
     + PEAK_RSS_HELPER
     + """
 
-scenario, size, rtol, atol, equal_nan, cap = json.loads(sys.argv[1])
+mode, scenario, size, rtol, atol, equal_nan, cap = json.loads(sys.argv[1])
 rng = np.random.default_rng(20261003)
 base = rng.normal(size=size)
 zero = np.zeros(size)
@@ -160,32 +160,40 @@ left_values, right_values, coords = build(scenario)
 actual = xr.DataArray(left_values, dims=("x",), coords=coords)
 reference = xr.DataArray(right_values, dims=("x",), coords=coords)
 
-# One warm-up pass first. Freshly allocated pages may still be uncommitted, so
-# the first call would otherwise charge the input arrays' own first touch to the
-# comparison. The reported growth is the steady-state cost of a repeated call.
-report = sciresult.compare(
-    actual, reference, rtol=rtol, atol=atol, equal_nan=equal_nan, max_examples=cap
-)
-report.format()
-del report
-baseline = peak_rss_bytes()
-report = sciresult.compare(
-    actual, reference, rtol=rtol, atol=atol, equal_nan=equal_nan, max_examples=cap
-)
-text = report.format()
-peak = peak_rss_bytes()
+# Touch every input element so the input-only baseline includes resident input
+# pages. The comparison is then charged only for memory above that baseline.
+_ = float(np.sum(left_values))
+_ = float(np.sum(right_values))
 
-print(json.dumps({
-    "scenario": scenario,
-    "elements": size,
-    "status": report.status.value,
-    "examples": len(report.examples),
-    "text_bytes": len(text),
-    "baseline_bytes": baseline,
-    "peak_bytes": peak,
-    "growth_bytes": max(0, peak - baseline),
-    "input_bytes": int(np.asarray(actual.data).nbytes + np.asarray(reference.data).nbytes),
-}))
+baseline = peak_rss_bytes()
+input_bytes = int(np.asarray(actual.data).nbytes + np.asarray(reference.data).nbytes)
+
+if mode == "baseline":
+    print(json.dumps({
+        "mode": mode,
+        "scenario": scenario,
+        "elements": size,
+        "baseline_bytes": baseline,
+        "peak_bytes": baseline,
+        "input_bytes": input_bytes,
+    }))
+else:
+    report = sciresult.compare(
+        actual, reference, rtol=rtol, atol=atol, equal_nan=equal_nan, max_examples=cap
+    )
+    text = report.format()
+    peak = peak_rss_bytes()
+    print(json.dumps({
+        "mode": mode,
+        "scenario": scenario,
+        "elements": size,
+        "status": report.status.value,
+        "examples": len(report.examples),
+        "text_bytes": len(text),
+        "baseline_bytes": baseline,
+        "peak_bytes": peak,
+        "input_bytes": input_bytes,
+    }))
 """
 )
 
@@ -201,17 +209,18 @@ def _child_environment() -> dict[str, str]:
     return environment
 
 
-def measure(
+def _run_child(
+    mode: str,
     scenario: str,
     size: int,
     *,
-    rtol: float = 0.0,
-    atol: float = 0.0,
-    equal_nan: bool = False,
-    cap: int = 5,
+    rtol: float,
+    atol: float,
+    equal_nan: bool,
+    cap: int,
 ) -> dict[str, Any]:
-    """Run one scenario in a fresh interpreter and return its measurement."""
-    request = json.dumps([scenario, size, rtol, atol, equal_nan, cap])
+    """Run one child mode in a fresh interpreter and return its measurement."""
+    request = json.dumps([mode, scenario, size, rtol, atol, equal_nan, cap])
     with tempfile.TemporaryDirectory(prefix="sciresult-memmap-") as scratch:
         completed = subprocess.run(
             [sys.executable, "-c", CHILD, request, scratch],
@@ -223,10 +232,29 @@ def measure(
         )
     if completed.returncode != 0:
         raise RuntimeError(
-            f"memory probe child failed for scenario {scenario!r} "
+            f"memory probe child failed for scenario {scenario!r} mode {mode!r} "
             f"(exit {completed.returncode}):\n{completed.stderr.strip()}"
         )
     return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+def measure(
+    scenario: str,
+    size: int,
+    *,
+    rtol: float = 0.0,
+    atol: float = 0.0,
+    equal_nan: bool = False,
+    cap: int = 5,
+) -> dict[str, Any]:
+    """Measure one scenario against an input-only baseline in separate processes."""
+    settings = {"rtol": rtol, "atol": atol, "equal_nan": equal_nan, "cap": cap}
+    baseline = _run_child("baseline", scenario, size, **settings)
+    measured = _run_child("compare", scenario, size, **settings)
+    row = dict(measured)
+    row["baseline_bytes"] = baseline["peak_bytes"]
+    row["growth_bytes"] = max(0, measured["peak_bytes"] - baseline["peak_bytes"])
+    return row
 
 
 def main() -> int:
@@ -271,12 +299,14 @@ def main() -> int:
         )
 
     print("\nNotes:")
-    print("- Every row is a fresh interpreter, so no measurement inherits another's")
-    print("  allocator state.")
-    print("- Each scenario runs compare() once as a warm-up, then measures a second")
-    print("  call. Freshly allocated pages can still be uncommitted, so the first call")
-    print("  would charge the inputs' own first touch to the comparison. The figure")
-    print("  reported is the steady-state cost of a repeated call, not the first.")
+    print("- Every row uses two fresh interpreters with identical deterministic inputs:")
+    print("  one builds and touches the inputs only, the other also runs compare()")
+    print("  once and formats the report. No warm-up pass contaminates the high-water")
+    print("  mark of the measured process.")
+    print("- Growth is the measured process's peak resident set above the input-only")
+    print("  process's peak. Peak RSS is monotonic, so the value is an observed lower")
+    print("  bound on the comparison's additional high-water mark; it is clipped at")
+    print("  zero when process-to-process variation dominates.")
     print("- Peak resident set size comes from the operating system: getrusage on Unix")
     print("  and GetProcessMemoryInfo on Windows. Both are normalised to bytes.")
     print("- Growth tracks the scan block and its temporaries rather than the element")

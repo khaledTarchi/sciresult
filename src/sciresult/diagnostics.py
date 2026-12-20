@@ -152,11 +152,26 @@ def build_located_metric(
     )
 
 
+_MAX_DISPLAY_CHARACTERS = 256
+_MAX_UNLABELLED_NAMES = 8
+
+
+def _bounded_dimension_name(name: str) -> str:
+    if len(name) <= _MAX_DISPLAY_CHARACTERS:
+        return name
+    return f"{name[:_MAX_DISPLAY_CHARACTERS]}... [truncated from {len(name)} characters]"
+
+
 def label_availability_note(resolver: LabelResolver) -> str | None:
-    """Return a note when some dimensions have no coordinate variable."""
-    if not resolver.unlabelled_dimensions:
+    """Return a bounded note when some dimensions have no coordinate variable."""
+    unlabelled = resolver.unlabelled_dimensions
+    if not unlabelled:
         return None
-    listed = ", ".join(repr(dimension) for dimension in resolver.unlabelled_dimensions)
+    shown = unlabelled[:_MAX_UNLABELLED_NAMES]
+    listed = ", ".join(repr(_bounded_dimension_name(dimension)) for dimension in shown)
+    omitted = len(unlabelled) - len(shown)
+    if omitted:
+        listed += f", ... ({omitted} more dimension(s) omitted)"
     return (
         f"dimension(s) {listed} have no coordinate variable; "
         "their positions are reported as integers"

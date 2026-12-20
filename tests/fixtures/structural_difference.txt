@@ -3,6 +3,7 @@ status: different (structural difference; numerical scanning was not performed)
 actual: name=actual dims=(x, y) shape=(2, 3) dtype=<f8
 reference: name=reference dims=(y, x) shape=(3, 2) dtype=<f8
 options: rtol=0.0 atol=0.0 equal_nan=False max_examples=5
+relation: abs(actual - reference) <= atol + rtol * abs(reference) (reference-relative; not symmetric)
 
 structural issues: 2
   structural[1] dimensions: actual dimensions ('x', 'y') differ from reference dimensions ('y', 'x'); no transposition or renaming was performed

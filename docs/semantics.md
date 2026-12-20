@@ -46,9 +46,9 @@ assert matching.structural_issue_count == 0
 | Container | `xarray.DataArray` | anything else, including raw `ndarray` |
 | Data backend | exact `numpy.ndarray`, exact `numpy.memmap` | `dask.array.Array`, `cupy` arrays, masked arrays, `np.matrix`, any `ndarray` subclass |
 | Data dtype | real binary32, real binary64 | integer, boolean, complex, float16, float128, object, string, datetime, timedelta |
-| Coordinate dtype | real integer or floating (float32/float64), datetime64, timedelta64, UTF-8 bytes, unicode text | complex, float16, object |
+| Coordinate dtype | boolean, real integer or floating (float32/float64), datetime64, timedelta64, fixed-width bytes, unicode text | complex, float16, object |
 | Index | `xarray.indexes.PandasIndex` | any custom or foreign index family |
-| Shape | non-empty in total | any zero-length dimension, scalar data |
+| Shape | any shape, including a 0-d (scalar) array | any zero-length dimension |
 
 Rejections happen during admission, before any structural or numerical work,
 and each carries a role-prefixed reason code such as
@@ -57,9 +57,9 @@ and each carries a role-prefixed reason code such as
 Float16 is rejected for data. It is not accepted as data because binary16
 arithmetic is not a supported comparison basis, and accepting it silently would
 be worse than refusing it. The admission check rejects it for coordinates too,
-though on the pinned pandas a float16 coordinate cannot be indexed at all:
-`pandas.Index` raises a `FutureWarning` and casts to float64, so in practice the
-library refuses the input before it ever reaches comparison.
+though on current pandas a float16 coordinate cannot be indexed at all:
+`pandas.Index` emits a warning and casts to float64, so in practice the library
+refuses the input before it ever reaches comparison.
 
 ## Structural relation
 
@@ -111,7 +111,8 @@ The scan is withheld, `counts` is `None`, `numeric_scan_complete` is `False`,
 following break correspondence between the two arrays:
 
 `dimensions`, `shape`, `coordinate_names`, `coordinate_dimensions`,
-`coordinate_shape`, `coordinate_values`, `index_presence`, `index_values`
+`coordinate_shape`, `coordinate_dtype`, `coordinate_values`, `index_presence`,
+`index_values`
 
 A data dtype difference or a guarded-attribute difference does **not** withhold
 the scan. Neither changes which position pairs with which position, so the values
@@ -121,11 +122,11 @@ examined.
 
 ## Metadata guards
 
-Only these `attrs` keys are compared: `units`, `long_name`, `standard_name`,
-`axis`, `positive`, `calendar`, `leap_month`, `leap_year`, `month_lengths`.
+Only these `attrs` keys are compared: `units` and `standard_name`.
 
 - Missing on one side only is a difference.
-- Values must be text, integers, or booleans.
+- Values must be text. A non-text value on either operand is rejected during
+  admission with a role-prefixed reason code, rather than coerced to text.
 - Values are compared exactly, including case. No unit conversion is attempted,
   so `m/s` and `km/h` are reported as differing and left to you.
 - All other `attrs` keys are ignored entirely.
@@ -144,7 +145,9 @@ absolute_error = abs(actual - reference)
 allowed_error  = atol + rtol * abs(reference)
 ```
 
-The inequality is inclusive: a discrepancy of exactly the allowance passes.
+The inequality is inclusive: a discrepancy of exactly the allowance passes. The
+allowance is scaled by the reference, so the relation is reference-relative: it
+is not symmetric in `actual` and `reference`, and it is not transitive.
 
 ### Binary64 operation order
 
@@ -227,11 +230,30 @@ Consequences worth stating:
   NaN labels always match.
 - `NaT` behaves as a NaN label.
 
+## Read-only access and concurrency
+
+The comparison borrows each input's NumPy data and coordinate buffers. It does
+not copy them, and it holds no lock. Data values and coordinate values are read
+in blocks during a call.
+
+- Concurrent comparisons are supported when every caller treats the operand
+  arrays and coordinates as read-only for the duration of the calls.
+- Mutating an input from another thread while a comparison is running is
+  **unsupported**. There is no snapshot isolation: the scan may observe a mix of
+  old and new values, a coordinate may change between the structural check and
+  the diagnostic snapshot, and the result may be unpredictable. No verdict is
+  promised in that case.
+- The completed report is detached. Mutating an input after `compare` returns
+  cannot change the report.
+- The library does not serialise concurrent calls and does not copy inputs to
+  make concurrent mutation safe.
+
 ## Empty input
 
-Any input with zero elements, including a zero-length dimension or a scalar
-array, raises `EmptyComparisonError`. A population of zero pairs has no verdict:
-reporting `MATCH` would claim an agreement that was never tested.
+Any input with zero elements, including a zero-length dimension, raises
+`EmptyComparisonError`. A population of zero pairs has no verdict: reporting
+`MATCH` would claim an agreement that was never tested. A 0-d (scalar) array
+holds one element, so it is a supported one-pair comparison, not an empty one.
 
 ## Checked and ignored
 

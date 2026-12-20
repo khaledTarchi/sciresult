@@ -1,9 +1,9 @@
 """Public orchestration for :mod:`sciresult`.
 
 This module contains no numerical formula and no formatting formula. It
-validates options, admits inputs, compares structure, stops before numerical
-evaluation when the structure differs, otherwise scans numerically, builds
-bounded diagnostics, and constructs the immutable report.
+validates options, admits inputs, compares structure, withholds the numerical
+scan when structural differences break position correspondence, otherwise scans
+numerically, builds bounded diagnostics, and constructs the immutable report.
 """
 
 from __future__ import annotations
@@ -52,10 +52,12 @@ def compare(
         argument, and the numerical relation is reference-relative.
     rtol:
         Relative tolerance. Mandatory; no default scientific tolerance is
-        provided.
+        provided. A finite pair passes when
+        ``abs(actual - reference) <= atol + rtol * abs(reference)``.
     atol:
         Absolute tolerance. Mandatory; no default scientific tolerance is
-        provided.
+        provided. It is added to the reference-relative term; the relation is
+        not symmetric in ``actual`` and ``reference``.
     equal_nan:
         Whether a NaN on both sides counts as a match. Independent of coordinate
         NaN handling, which always treats corresponding coordinate NaNs as equal
@@ -115,7 +117,10 @@ def assert_close(
 ) -> None:
     """Assert that two supported arrays are equivalent.
 
-    Calls :func:`compare` exactly once.
+    Calls :func:`compare` exactly once. Equivalence uses the reference-relative
+    relation ``abs(actual - reference) <= atol + rtol * abs(reference)`` for
+    each finite pair. The relation is not symmetric, so swapping the arguments
+    can change the verdict.
 
     Returns
     -------

@@ -170,6 +170,52 @@ class TestReportInvariants:
         with pytest.raises((ValueError, TypeError)):
             _rebuild(report, examples=(wrong_rank,))
 
+    def test_completed_scan_requires_identical_dimensions(self) -> None:
+        report = _matching_report()
+        with pytest.raises(ValueError, match="identical dimensions"):
+            _rebuild(report, actual_dimensions=("x",), reference_dimensions=("y",))
+
+    def test_shape_rank_must_match_dimension_rank(self) -> None:
+        report = _matching_report()
+        with pytest.raises(ValueError, match="rank"):
+            _rebuild(report, actual_dimensions=("x", "y"))
+
+    def test_finite_pairs_zero_forbids_max_finite_absolute_error(self) -> None:
+        report = sciresult.compare(
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            xr.DataArray(np.array([1.0]), dims=("x",)),
+            **ZERO,
+        )
+        bogus_metric = sciresult.LocatedMetric(value=0.0, flat_index=0, index=(0,), labels=())
+        with pytest.raises(ValueError, match="finite maximum"):
+            _rebuild(report, max_finite_absolute_error=bogus_metric)
+
+    def test_finite_pairs_positive_requires_max_finite_absolute_error(self) -> None:
+        report = _matching_report()
+        with pytest.raises(ValueError, match="max_finite_absolute_error"):
+            _rebuild(report, max_finite_absolute_error=None)
+
+    def test_equal_nan_policy_must_agree_with_nan_counts(self) -> None:
+        matched_nan = sciresult.compare(
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            rtol=0.0,
+            atol=0.0,
+            equal_nan=True,
+        )
+        with pytest.raises(ValueError, match="matching_nan_pairs"):
+            _rebuild(matched_nan, equal_nan=False)
+
+        rejected_nan = sciresult.compare(
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            rtol=0.0,
+            atol=0.0,
+            equal_nan=False,
+        )
+        with pytest.raises(ValueError, match="rejected_nan_pairs"):
+            _rebuild(rejected_nan, equal_nan=True)
+
 
 class TestFailureExampleInvariants:
     def test_finite_tolerance_examples_require_error_magnitudes(self) -> None:
@@ -240,6 +286,128 @@ class TestFailureExampleInvariants:
         example = report.examples[0]
         assert example.kind is FailureKind.INFINITY
         assert example.absolute_error is None
+
+    def test_finite_examples_require_finite_operands(self) -> None:
+        example = _failing_report().examples[0]
+        for field, value in (("actual", math.inf), ("reference", math.nan)):
+            with pytest.raises(ValueError, match="finite operands"):
+                dataclasses.replace(example, **{field: value})
+
+    def test_absolute_error_must_equal_the_operand_difference(self) -> None:
+        example = _failing_report().examples[0]
+        with pytest.raises(ValueError, match="absolute_error must equal"):
+            dataclasses.replace(example, absolute_error=8.0)
+
+    def test_allowance_and_score_must_agree_with_the_operands(self) -> None:
+        report = sciresult.compare(
+            xr.DataArray(np.array([9.0]), dims=("x",)),
+            xr.DataArray(np.array([1.0]), dims=("x",)),
+            rtol=0.0,
+            atol=1.0,
+        )
+        example = report.examples[0]
+        with pytest.raises(ValueError, match="score must equal"):
+            dataclasses.replace(example, score=7.0)
+        with pytest.raises(ValueError, match="score must equal"):
+            dataclasses.replace(example, allowed_error=0.5)
+
+    def test_a_rounded_binary64_difference_is_a_valid_example(self) -> None:
+        actual = 0.1 + 0.2
+        reference = 0.3
+        example = sciresult.FailureExample(
+            kind=FailureKind.FINITE_TOLERANCE,
+            flat_index=0,
+            index=(0,),
+            labels=(),
+            actual=actual,
+            reference=reference,
+            absolute_error=abs(actual - reference),
+            allowed_error=0.0,
+            score=math.inf,
+            score_saturated=False,
+        )
+        assert example.absolute_error is not None and example.absolute_error > 0.0
+
+    def test_zero_allowance_infinity_cannot_be_called_saturated(self) -> None:
+        example = _failing_report().examples[0]
+        assert example.allowed_error == 0.0
+        assert example.score == math.inf
+        with pytest.raises(ValueError, match="score_saturated requires"):
+            dataclasses.replace(example, score_saturated=True)
+
+    def test_an_overflowed_score_must_be_marked_saturated(self) -> None:
+        report = sciresult.compare(
+            xr.DataArray(np.array([1.0]), dims=("x",)),
+            xr.DataArray(np.array([0.0]), dims=("x",)),
+            rtol=0.0,
+            atol=5e-324,
+        )
+        example = report.examples[0]
+        assert example.score_saturated is True
+        with pytest.raises(ValueError, match="must be marked saturated"):
+            dataclasses.replace(example, score_saturated=False)
+
+    def test_nonfinite_kinds_must_agree_with_their_operands(self) -> None:
+        nan_position = sciresult.compare(
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            xr.DataArray(np.array([1.0]), dims=("x",)),
+            **ZERO,
+        ).examples[0]
+        with pytest.raises(ValueError, match="exactly one side"):
+            dataclasses.replace(nan_position, reference=math.nan)
+
+        nan_policy = sciresult.compare(
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            xr.DataArray(np.array([np.nan]), dims=("x",)),
+            **ZERO,
+        ).examples[0]
+        with pytest.raises(ValueError, match="NaN on both sides"):
+            dataclasses.replace(nan_policy, reference=1.0)
+
+        infinity = sciresult.compare(
+            xr.DataArray(np.array([np.inf]), dims=("x",)),
+            xr.DataArray(np.array([-np.inf]), dims=("x",)),
+            **ZERO,
+        ).examples[0]
+        for field, value, message in (
+            ("reference", math.inf, "matching signed infinities"),
+            ("actual", math.nan, "cannot contain a NaN"),
+        ):
+            with pytest.raises(ValueError, match=message):
+                dataclasses.replace(infinity, **{field: value})
+        with pytest.raises(ValueError, match="requires at least one infinite operand"):
+            dataclasses.replace(infinity, actual=1.0, reference=1.0)
+        # An infinite operand paired with a finite one is a genuine failure.
+        assert dataclasses.replace(infinity, actual=1.0).reference == -math.inf
+
+    def test_example_index_must_agree_with_its_flat_index(self) -> None:
+        report = _failing_report()
+        example = report.examples[0]
+        assert example.flat_index == 1
+        assert example.index == (1,)
+        with pytest.raises(ValueError, match="does not agree with its flat_index"):
+            _rebuild(report, examples=(dataclasses.replace(example, index=(0,)),))
+
+    def test_metric_index_must_agree_with_its_flat_index(self) -> None:
+        report = _failing_report()
+        metric = report.max_finite_absolute_error
+        assert metric is not None
+        with pytest.raises(ValueError, match=r"max_finite_absolute_error\.index"):
+            _rebuild(
+                report,
+                max_finite_absolute_error=dataclasses.replace(metric, index=(0,)),
+            )
+
+    def test_negative_flat_index_is_rejected_on_example_and_metric(self) -> None:
+        example = _failing_report().examples[0]
+        with pytest.raises(ValueError, match="flat_index"):
+            dataclasses.replace(example, flat_index=-1)
+        with pytest.raises(ValueError, match="flat_index"):
+            sciresult.LocatedMetric(value=1.0, flat_index=-1, index=(0,), labels=())
+        with pytest.raises(ValueError, match=r"index\[0\]"):
+            sciresult.LocatedMetric(value=1.0, flat_index=0, index=(-1,), labels=())
+        with pytest.raises(TypeError, match=r"index\[0\]"):
+            sciresult.LocatedMetric(value=1.0, flat_index=0, index=(True,), labels=())  # type: ignore[arg-type]
 
 
 class TestLabelValueInvariants:
@@ -408,6 +576,27 @@ class TestExceptionHierarchy:
             sciresult.ComparisonArithmeticError,
         ):
             assert not issubclass(error_type, AssertionError)
+
+    @pytest.mark.parametrize(
+        "error_type",
+        [
+            sciresult.SciResultError,
+            sciresult.InvalidComparisonArgument,
+            sciresult.UnsupportedInputError,
+            sciresult.EmptyComparisonError,
+            sciresult.ComparisonArithmeticError,
+        ],
+    )
+    def test_the_default_code_agrees_with_the_class_reason(
+        self, error_type: type[sciresult.SciResultError]
+    ) -> None:
+        error = error_type("message")
+        assert error.code == error_type.REASON
+
+    def test_an_explicit_code_overrides_the_subclass_default(self) -> None:
+        error = sciresult.UnsupportedInputError("message", code="actual_data_dtype_unsupported")
+        assert error.code == "actual_data_dtype_unsupported"
+        assert error.REASON == "unsupported_input"
 
     def test_error_codes_are_stable_and_machine_readable(self) -> None:
         with pytest.raises(sciresult.UnsupportedInputError) as info:

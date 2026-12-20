@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from numpy.typing import NDArray
+from xarray.indexes import PandasIndex
 
 from sciresult.errors import (
     EmptyComparisonError,
@@ -57,7 +58,7 @@ _ADMITTED_ARRAY_TYPES: Final[tuple[type, ...]] = (np.ndarray, np.memmap)
 _COORDINATE_KINDS: Final[frozenset[str]] = frozenset("biufUSMm")
 
 #: Closed set of Xarray index families admitted in version one.
-_ADMITTED_INDEX_TYPE: Final[type] = xr.indexes.PandasIndex
+_ADMITTED_INDEX_TYPE: Final[type] = PandasIndex
 
 #: Closed set of pandas index classes admitted inside an admitted
 #: :class:`xarray.indexes.PandasIndex`. Anything else, including
@@ -270,13 +271,7 @@ def admit_data_array(array: object, *, role: str) -> InputView:
             code=f"{role}_name_not_text",
         )
 
-    dimensions = array.dims
-    for axis, dimension in enumerate(dimensions):
-        if type(dimension) is not str:
-            raise UnsupportedInputError(
-                f"{role} dimension {axis} must be a string, got {type(dimension).__name__}",
-                code=f"{role}_dimension_not_text",
-            )
+    dimensions = _text_dimensions(array.dims, role=role, code=f"{role}_dimension_not_text")
 
     shape = tuple(int(extent) for extent in array.shape)
     if math.prod(shape) == 0:
@@ -296,7 +291,7 @@ def admit_data_array(array: object, *, role: str) -> InputView:
 
     return InputView(
         name=name,
-        dimensions=_text_dimensions(dimensions, role=role),
+        dimensions=dimensions,
         shape=shape,
         dtype=data.dtype,
         data=data,
@@ -351,13 +346,16 @@ def _sorted_coords(array: xr.DataArray, *, role: str) -> list[tuple[str, xr.Data
     return entries
 
 
-def _text_dimensions(dimensions: tuple[Hashable, ...], *, role: str) -> tuple[str, ...]:
+def _text_dimensions(
+    dimensions: tuple[Hashable, ...], *, role: str, code: str, target: str = ""
+) -> tuple[str, ...]:
+    prefix = f"{role} {target}" if target else role
     result: list[str] = []
     for axis, dimension in enumerate(dimensions):
         if type(dimension) is not str:
             raise UnsupportedInputError(
-                f"{role} dimension {axis} must be a string, got {type(dimension).__name__}",
-                code=f"{role}_dimension_not_text",
+                f"{prefix} dimension {axis} must be a string, got {type(dimension).__name__}",
+                code=code,
             )
         result.append(dimension)
     return tuple(result)
@@ -370,12 +368,12 @@ def _admit_coordinate(coord: xr.DataArray, *, role: str) -> CoordinateView:
             f"{role} coordinate name must be a string, got {type(coord_name).__name__}",
             code=f"{role}_coordinate_name_not_text",
         )
-    for axis, dimension in enumerate(coord.dims):
-        if type(dimension) is not str:
-            raise UnsupportedInputError(
-                f"{role} coordinate {coord_name!r} dimension {axis} must be a string",
-                code=f"{role}_coordinate_dimension_not_text",
-            )
+    coord_dimensions = _text_dimensions(
+        coord.dims,
+        role=role,
+        code=f"{role}_coordinate_dimension_not_text",
+        target=f"coordinate {coord_name!r}",
+    )
     data = _admit_numpy(
         coord.data, role=role, target=f"coordinate {coord_name!r}", code_prefix=f"{role}_coord"
     )
@@ -400,7 +398,7 @@ def _admit_coordinate(coord: xr.DataArray, *, role: str) -> CoordinateView:
     )
     return CoordinateView(
         name=coord_name,
-        dimensions=_text_dimensions(coord.dims, role=role),
+        dimensions=coord_dimensions,
         shape=tuple(int(extent) for extent in coord.shape),
         dtype=data.dtype,
         data=data,
