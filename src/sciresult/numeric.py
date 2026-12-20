@@ -556,8 +556,11 @@ def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator
     errors = finite_errors(finite_actual, finite_reference, rtol=options.rtol, atol=options.atol)
     accumulator.add_finite_failures(int(np.count_nonzero(errors.failure_mask)))
 
-    maximum_position = int(classification.finite_positions[int(np.argmax(errors.absolute_error))])
-    accumulator.update_maximum(float(np.max(errors.absolute_error)), block.start + maximum_position)
+    max_local = int(np.argmax(errors.absolute_error))
+    maximum_position = int(classification.finite_positions[max_local])
+    accumulator.update_maximum(
+        float(errors.absolute_error[max_local]), block.start + maximum_position
+    )
 
     if not accumulator.accepts_category(FailureKind.FINITE_TOLERANCE):
         return

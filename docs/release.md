@@ -29,7 +29,7 @@ Neither blocks publication, and neither is a placeholder any more:
 
 ## Support matrix
 
-Verified on this machine on 2026-10-04.
+Verified on this machine on 2026-12-20.
 
 | Component | Verified | Minimum declared |
 | --- | --- | --- |
@@ -107,7 +107,7 @@ Results at the time of writing, on 2026-12-20:
 
 | Check | Result |
 | --- | --- |
-| `pytest` | **521 passed, 1 skipped** |
+| `pytest` | **526 passed, 1 skipped** |
 | skipped test | requires an accepted real scalar wider than binary64; on 64-bit Windows `np.longdouble` is binary64, so no accepted input can underflow when narrowed |
 | `ruff check` | clean |
 | `ruff format --check` | clean |
@@ -118,7 +118,7 @@ Results at the time of writing, on 2026-12-20:
 | sdist contents | 47 entries: `src/`, all 5 `docs/`, 9 test modules with 8 fixtures, both benchmarks, and the root files (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CITATION.cff`, `LICENSE`, `pyproject.toml`) |
 | scratch files in artifacts | none; `**/*.bin` is excluded and the memory probe cleans up after itself |
 | clean-environment wheel install | verified: `py.typed` present, fresh-interpreter `compare()` works, no `__bool__` |
-| full suite against the installed wheel | 521 passed, 1 skipped, run from outside the source tree with `src/` off the path |
+| full suite against the installed wheel | 526 passed, 1 skipped, run from outside the source tree with `src/` off the path |
 
 `--no-isolation` reuses the already-installed build backend instead of creating
 a throwaway environment for it. CI builds with isolation on (the default), which
@@ -145,7 +145,7 @@ $ python -m venv --system-site-packages "$env:TEMP\wheel-check"     # Windows
 $ %TEMP%\wheel-check\Scripts\python -m pip install --no-index --no-deps dist\*.whl
 $ cd %TEMP%                                                          # leave the checkout
 $ %TEMP%\wheel-check\Scripts\python -m pytest <repo>\tests -q -o pythonpath=
-521 passed, 1 skipped
+526 passed, 1 skipped
 ```
 
 The `-o pythonpath=` override is the important part. It clears the `pythonpath`

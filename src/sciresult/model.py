@@ -75,6 +75,24 @@ class StructuralCode(StrEnum):
     GUARDED_ATTRIBUTE = "guarded_attribute"
 
 
+#: Structural issue codes that mean element *i* on the actual side and element
+#: *i* on the reference side do not provably correspond one to one. Any of these
+#: withholds the numerical scan.
+CORRESPONDENCE_BREAKING_CODES: Final[frozenset[StructuralCode]] = frozenset(
+    {
+        StructuralCode.DIMENSIONS,
+        StructuralCode.SHAPE,
+        StructuralCode.COORDINATE_NAMES,
+        StructuralCode.COORDINATE_DIMENSIONS,
+        StructuralCode.COORDINATE_SHAPE,
+        StructuralCode.COORDINATE_DTYPE,
+        StructuralCode.COORDINATE_VALUES,
+        StructuralCode.INDEX_PRESENCE,
+        StructuralCode.INDEX_VALUES,
+    }
+)
+
+
 class LabelKind(StrEnum):
     """Representation tag for a coordinate label snapshot."""
 
@@ -631,6 +649,11 @@ class ComparisonReport:
                 raise ValueError("examples must be stored in strictly descending key order")
 
         if self.numeric_scan_complete:
+            if any(issue.code in CORRESPONDENCE_BREAKING_CODES for issue in self.structural_issues):
+                raise ValueError(
+                    "a completed numerical scan is incompatible with correspondence-breaking "
+                    "structural issues"
+                )
             if self.counts is None:
                 raise ValueError("a completed numerical scan requires counts")
             if self.actual_dimensions != self.reference_dimensions:
@@ -686,6 +709,26 @@ class ComparisonReport:
                     raise ValueError(
                         "max_finite_absolute_error.index does not agree with its flat_index"
                     )
+                for position, example in enumerate(self.examples):
+                    if example.kind is not FailureKind.FINITE_TOLERANCE:
+                        continue
+                    assert example.absolute_error is not None
+                    assert example.allowed_error is not None
+                    if example.absolute_error > self.max_finite_absolute_error.value:
+                        raise ValueError(
+                            f"examples[{position}].absolute_error exceeds max_finite_absolute_error"
+                        )
+                    relative_part = self.rtol * abs(example.reference)
+                    expected_allowed = self.atol + relative_part
+                    if (
+                        not math.isfinite(relative_part)
+                        or not math.isfinite(expected_allowed)
+                        or example.allowed_error != expected_allowed
+                    ):
+                        raise ValueError(
+                            f"examples[{position}].allowed_error does not match "
+                            "the report tolerances"
+                        )
         else:
             # The scan was withheld because the two sides do not label the same
             # quantities. Reporting partial numerical results would imply that

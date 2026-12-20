@@ -71,7 +71,7 @@ acceleration dependency.
 > Upload to PyPI is performed by `.github/workflows/release.yml`, which is
 > manual by design; see [docs/release.md](docs/release.md) for the exact
 > verification record and the release procedure. Until that upload runs, install
-> from the tagged source or the artifact in `dist/`.
+> from the tagged source or a release artifact.
 
 ## The two entry points
 

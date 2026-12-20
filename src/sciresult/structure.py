@@ -28,7 +28,13 @@ from typing import Any, Final, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from sciresult.model import LabelKind, LabelValue, StructuralCode, StructuralIssue
+from sciresult.model import (
+    CORRESPONDENCE_BREAKING_CODES,
+    LabelKind,
+    LabelValue,
+    StructuralCode,
+    StructuralIssue,
+)
 from sciresult.validation import CoordinateView, InputView, ValidatedPair
 
 __all__ = [
@@ -136,21 +142,6 @@ class StructureResult:
         return self.correspondence_breaks == 0
 
 
-_CORRESPONDENCE_CODES: Final[frozenset[StructuralCode]] = frozenset(
-    {
-        StructuralCode.DIMENSIONS,
-        StructuralCode.SHAPE,
-        StructuralCode.COORDINATE_NAMES,
-        StructuralCode.COORDINATE_DIMENSIONS,
-        StructuralCode.COORDINATE_SHAPE,
-        StructuralCode.COORDINATE_DTYPE,
-        StructuralCode.COORDINATE_VALUES,
-        StructuralCode.INDEX_PRESENCE,
-        StructuralCode.INDEX_VALUES,
-    }
-)
-
-
 class _IssueCollector:
     """Collect issues while preserving the complete total.
 
@@ -167,7 +158,7 @@ class _IssueCollector:
 
     def add(self, issue: StructuralIssue) -> None:
         self._count += 1
-        if issue.code in _CORRESPONDENCE_CODES:
+        if issue.code in CORRESPONDENCE_BREAKING_CODES:
             self._breaks += 1
         if len(self._issues) < _MAX_STRUCTURAL_EXAMPLES:
             self._issues.append(issue)

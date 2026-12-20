@@ -216,6 +216,29 @@ class TestReportInvariants:
         with pytest.raises(ValueError, match="rejected_nan_pairs"):
             _rebuild(rejected_nan, equal_nan=True)
 
+    def test_completed_scan_forbids_correspondence_breaking_structural_issues(self) -> None:
+        report = _failing_report()
+        issue = sciresult.StructuralIssue(
+            code=StructuralCode.COORDINATE_VALUES,
+            coordinate_name="x",
+            message="coordinate values differ",
+        )
+        with pytest.raises(ValueError, match="correspondence-breaking"):
+            _rebuild(report, structural_issue_count=1, structural_issues=(issue,))
+
+    def test_example_error_cannot_exceed_max_finite_absolute_error(self) -> None:
+        report = _failing_report()
+        metric = report.max_finite_absolute_error
+        assert metric is not None
+        smaller = dataclasses.replace(metric, value=1.0)
+        with pytest.raises(ValueError, match="exceeds max_finite_absolute_error"):
+            _rebuild(report, max_finite_absolute_error=smaller)
+
+    def test_example_allowance_must_match_report_tolerances(self) -> None:
+        report = _failing_report()
+        with pytest.raises(ValueError, match="does not match the report tolerances"):
+            _rebuild(report, atol=1.0)
+
 
 class TestFailureExampleInvariants:
     def test_finite_tolerance_examples_require_error_magnitudes(self) -> None:

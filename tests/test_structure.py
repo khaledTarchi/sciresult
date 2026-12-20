@@ -562,3 +562,40 @@ class TestCoordinateCorrespondenceAndEdgeCases:
         )
         # C-order visits (0, 2) before (1, 0), even though the arrays are Fortran-ordered.
         assert issue.first_index == (0, 2)
+
+    def test_non_dimension_indexed_coordinate_and_dropped_index(self) -> None:
+        base = xr.DataArray(
+            np.array([1.0, 2.0]), dims=("x",), coords={"aux": ("x", [10.0, 20.0])}
+        ).set_xindex("aux")
+        shifted = xr.DataArray(
+            np.array([1.0, 2.0]), dims=("x",), coords={"aux": ("x", [10.0, 99.0])}
+        ).set_xindex("aux")
+        report = sciresult.compare(base, shifted, **ZERO)
+        assert report.status is ComparisonStatus.DIFFERENT
+        assert StructuralCode.COORDINATE_VALUES in _codes(report)
+        assert StructuralCode.INDEX_VALUES in _codes(report)
+        assert report.numeric_scan_complete is False
+
+        indexed = xr.DataArray(np.array([1.0, 2.0]), dims=("x",), coords={"x": [10.0, 20.0]})
+        unindexed = indexed.drop_indexes("x")
+        dropped = sciresult.compare(unindexed, indexed, **ZERO)
+        assert dropped.status is ComparisonStatus.DIFFERENT
+        assert _codes(dropped) == [StructuralCode.INDEX_PRESENCE]
+        assert dropped.numeric_scan_complete is False
+
+    def test_large_fortran_coordinate_difference_past_first_block(self) -> None:
+        c1 = np.asfortranarray(np.arange(140_000, dtype=np.float64).reshape(350, 400))
+        c2 = c1.copy(order="F")
+        c2[250, 123] = -1.0  # C-order flat index 100,123 > 65,536
+        actual = xr.DataArray(
+            np.zeros((350, 400)), dims=("y", "x"), coords={"aux": (("y", "x"), c1)}
+        )
+        reference = xr.DataArray(
+            np.zeros((350, 400)), dims=("y", "x"), coords={"aux": (("y", "x"), c2)}
+        )
+        report = sciresult.compare(actual, reference, **ZERO)
+        issue = next(
+            i for i in report.structural_issues if i.code is StructuralCode.COORDINATE_VALUES
+        )
+        assert issue.first_index == (250, 123)
+        assert report.numeric_scan_complete is False

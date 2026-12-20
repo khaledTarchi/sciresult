@@ -208,6 +208,11 @@ def _normalize_tolerance(value: object, name: str) -> float:
     if not math.isfinite(converted):
         if math.isnan(converted):
             raise InvalidComparisonArgument(f"{name} must not be NaN", code=f"{name}_nan")
+        if isinstance(value, np.floating) and bool(np.isfinite(value)):
+            raise InvalidComparisonArgument(
+                f"{name} is outside the binary64 range",
+                code=f"{name}_out_of_range",
+            )
         raise InvalidComparisonArgument(f"{name} must not be infinite", code=f"{name}_infinite")
     if converted < 0.0:
         raise InvalidComparisonArgument(
