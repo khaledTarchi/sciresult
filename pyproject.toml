@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sciresult"
 dynamic = ["version"]
-description = "Strict, coordinate-aware comparison of two Xarray DataArray values."
+description = "Python library for strict, coordinate-aware comparison of Xarray DataArrays with deterministic, bounded-memory diagnostics."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
