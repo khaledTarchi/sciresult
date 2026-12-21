@@ -33,14 +33,15 @@ question.
 - **Tolerances are yours to state.** `assert_allclose` silently defaults to
   `rtol=1e-5, atol=1e-8`. `sciresult.compare` has no default tolerance, so no
   library default decides how wrong your science may be.
-- **Explicit nonfinite classification.** `assert_allclose` treats matched NaNs
-  and matched infinities as close without distinguishing them from finite
-  matches (and delegates numerical closeness to `np.isclose`, where
-  `atol + rtol * abs(b)` can overflow on extreme finite values). `sciresult`
-  partitions every pair into six mutually exclusive categories (finite,
-  NaN-position mismatch, matched or rejected NaN pair, matched infinity,
-  infinity mismatch) and never evaluates a NaN or an infinity against a
-  tolerance.
+- **Explicit nonfinite classification.** `assert_allclose` matches same-sign
+  infinities and matched NaNs, and rejects opposite-sign infinities or an
+  infinity against an ordinary finite value, without reporting separate
+  nonfinite counts or allowing `equal_nan=False` (and delegates to `np.isclose`,
+  where `atol + rtol * abs(b)` can overflow on extreme finite tolerances).
+  `sciresult` partitions every pair into six mutually exclusive categories
+  (finite, NaN-position mismatch, matched or rejected NaN pair, matched
+  infinity, infinity mismatch), exposes exact counts for each, and never
+  evaluates a NaN or an infinity against a tolerance.
 - **No repair, ever.** With `check_dim_order=False`, `assert_allclose`
   transposes dimensions to a canonical order. `sciresult` never transposes: a
   dimension-order difference is a reported structural issue.
@@ -62,20 +63,28 @@ What `sciresult` answers that the upstream helper does not:
 
 ## Installation
 
-```console
-$ pip install sciresult
-```
-
 Requires Python 3.11 or newer, NumPy 2.0 or newer, and Xarray 2025.1.2 or
 newer. The package is pure Python, ships `py.typed`, and has no optional
 acceleration dependency.
 
-> **Release status.** Version 0.1.0 is licensed under MIT and its wheel and
-> source distribution have been built and verified with `twine check --strict`.
-> Upload to PyPI is performed by `.github/workflows/release.yml`, which is
-> manual by design; see [docs/release.md](docs/release.md) for the exact
-> verification record and the release procedure. Until that upload runs, install
-> from the tagged source or a release artifact.
+**Pre-publication (current):** Version 0.1.0 is built, verified, and uploaded to
+TestPyPI, but has not yet been uploaded to PyPI (publication runs manually via
+`.github/workflows/release.yml`; see [docs/release.md](docs/release.md)).
+Install from GitHub source, a release artifact, or TestPyPI:
+
+```console
+$ pip install "git+https://github.com/khaledTarchi/sciresult.git"
+```
+
+```console
+$ pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ sciresult==0.1.0
+```
+
+**After PyPI publication:**
+
+```console
+$ pip install sciresult
+```
 
 ## The two entry points
 
@@ -96,8 +105,9 @@ sciresult.assert_close(actual, reference, rtol=1e-7, atol=1e-12)
 ```
 
 There is no third form, no boolean return, and no implicit truthiness:
-`ComparisonReport` defines `__bool__` to raise `TypeError`, so `if report:`
-fails and you must read `.status` explicitly.
+`ComparisonReport.__bool__` is explicitly implemented to raise
+`TypeError("Inspect report.status explicitly")`, so `if report:` fails and
+callers must inspect `report.status`.
 
 ## What it guarantees
 

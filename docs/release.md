@@ -29,20 +29,30 @@ Neither blocks publication, and neither is a placeholder any more:
 
 ## Support matrix
 
-Verified locally on 2026-12-20 and in GitHub Actions CI across Linux, macOS,
-and Windows:
+Verification is split between local-machine checks and the GitHub Actions CI
+matrix defined in `.github/workflows/ci.yml`.
 
-| Environment | Python | Dependencies | Status |
-| --- | --- | --- | --- |
-| Local (Windows 10) | 3.12.10 | NumPy 2.0.2, Xarray 2026.9.0 | Verified |
-| CI (`ubuntu-latest`) | 3.11, 3.12 | Pinned floor (`numpy==2.0.2`, `xarray==2025.1.2`) | Verified |
-| CI (`ubuntu-latest`) | 3.11, 3.12, 3.13 | Latest released | Verified |
-| CI (`macos-latest`) | 3.12 | Pinned floor and latest released | Verified |
-| CI (`windows-latest`) | 3.12 | Pinned floor and latest released | Verified |
-| CI (`ubuntu-latest`) | 3.12 | Isolated wheel/sdist build, `twine check --strict`, fresh install | Verified |
+### CI verification (`.github/workflows/ci.yml`)
 
-Local tool versions used for development checks: pytest 8.4.2, Hypothesis
-6.168.3, Ruff 0.16.1, mypy 2.3.0, Hatchling 1.32.4.
+| Runner OS | Python | Dependency tier |
+| --- | --- | --- |
+| `ubuntu-latest` | 3.11, 3.12 | Pinned floor (`numpy==2.0.2`, `xarray==2025.1.2`) and latest released |
+| `ubuntu-latest` | 3.13 | Latest released only (see floor exception below) |
+| `macos-latest` | 3.12 | Pinned floor (`numpy==2.0.2`, `xarray==2025.1.2`) and latest released |
+| `windows-latest` | 3.12 | Pinned floor (`numpy==2.0.2`, `xarray==2025.1.2`) and latest released |
+| `ubuntu-latest` (`build` job) | 3.12 | Isolated `python -m build`, `twine check --strict`, fresh-venv wheel install, and benchmarks |
+
+**Dependency-floor exception:** NumPy 2.0 ships no wheels for Python 3.13 (its
+floor on Python 3.13 is NumPy 2.1), so the `lowest` (`numpy==2.0.2`,
+`xarray==2025.1.2`) job is excluded for Python 3.13 and runs on Ubuntu Python
+3.11 and 3.12, macOS Python 3.12, and Windows Python 3.12.
+
+### Local-machine verification
+
+Verified locally on 2026-12-21 on Windows 10 with Python 3.12.10, NumPy 2.0.2,
+Xarray 2026.9.0, pytest 8.4.2, Hypothesis 6.168.3, Ruff 0.16.1, mypy 2.3.0, and
+Hatchling 1.32.4 (including upload to TestPyPI and clean-venv install from
+TestPyPI).
 
 The declared minimums (`python>=3.11`, `numpy>=2.0`, `xarray>=2025.1.2`) are
 the oldest releases the suite is known to pass against. The floor is set by two
@@ -103,7 +113,7 @@ $ python -m build --no-isolation
 $ python -m twine check dist/*
 ```
 
-Results at the time of writing, on 2026-12-20:
+Results at the time of writing, on 2026-12-21 (local Windows 10 verification):
 
 | Check | Result |
 | --- | --- |
@@ -117,8 +127,9 @@ Results at the time of writing, on 2026-12-20:
 | wheel contents | package plus `py.typed`; no `tests/`, `benchmarks/`, or `docs/` |
 | sdist contents | 47 entries: `src/`, all 5 `docs/`, 9 test modules with 8 fixtures, both benchmarks, and the root files (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CITATION.cff`, `LICENSE`, `pyproject.toml`) |
 | scratch files in artifacts | none; `**/*.bin` is excluded and the memory probe cleans up after itself |
-| clean-environment wheel install | verified: `py.typed` present, fresh-interpreter `compare()` works, `bool(report)` raises `TypeError` |
+| clean-environment wheel install | verified: `py.typed` present, fresh-interpreter `compare()` works, `__bool__` raises `TypeError("Inspect report.status explicitly")` |
 | full suite against the installed wheel | 526 passed, 1 skipped, run from outside the source tree with `src/` off the path |
+| TestPyPI upload and clean-venv install | verified on `test.pypi.org/project/sciresult/0.1.0/`; 526 passed, 1 skipped |
 
 `--no-isolation` reuses the already-installed build backend instead of creating
 a throwaway environment for it. CI builds with isolation on (the default), which
@@ -140,7 +151,7 @@ wheel supplies everything `sciresult` needs, which is the thing a source tree
 cannot show.
 
 ```console
-$ python -m venv --system-site-packages %TEMP%\wheel-check          # POSIX
+$ python -m venv --system-site-packages /tmp/wheel-check            # POSIX
 $ python -m venv --system-site-packages "$env:TEMP\wheel-check"     # Windows
 $ %TEMP%\wheel-check\Scripts\python -m pip install --no-index --no-deps dist\*.whl
 $ cd %TEMP%                                                          # leave the checkout

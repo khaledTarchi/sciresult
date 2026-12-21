@@ -2,11 +2,25 @@
 
 ## Installation
 
+Version 0.1.0 is not yet published on PyPI (see [release.md](release.md)).
+Until the PyPI upload runs, install from GitHub source, a release artifact, or
+TestPyPI:
+
+```console
+$ pip install "git+https://github.com/khaledTarchi/sciresult.git"
+```
+
+```console
+$ pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ sciresult==0.1.0
+```
+
+Once published to PyPI:
+
 ```console
 $ pip install sciresult
 ```
 
-From a checkout, for development:
+From a local checkout, for development:
 
 ```console
 $ pip install -e ".[test,dev]"
@@ -45,8 +59,9 @@ reference = xr.DataArray(
 
 ## A passing call
 
-`compare` returns a report. Read `.status`; do not test the report for
-truthiness.
+`compare` returns a report. Inspect `report.status` directly:
+`ComparisonReport.__bool__` is explicitly implemented to raise
+`TypeError("Inspect report.status explicitly")`, so `if report:` fails.
 
 ```python
 import sciresult
