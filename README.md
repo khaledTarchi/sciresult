@@ -33,9 +33,13 @@ question.
 - **Tolerances are yours to state.** `assert_allclose` silently defaults to
   `rtol=1e-5, atol=1e-8`. `sciresult.compare` has no default tolerance, so no
   library default decides how wrong your science may be.
-- **Nonfinite values are their own categories.** `assert_allclose` treats two
-  NaNs as close and folds infinities into the same numeric test. `sciresult`
-  classifies every pair and never compares a NaN or an infinity against a
+- **Explicit nonfinite classification.** `assert_allclose` treats matched NaNs
+  and matched infinities as close without distinguishing them from finite
+  matches (and delegates numerical closeness to `np.isclose`, where
+  `atol + rtol * abs(b)` can overflow on extreme finite values). `sciresult`
+  partitions every pair into six mutually exclusive categories (finite,
+  NaN-position mismatch, matched or rejected NaN pair, matched infinity,
+  infinity mismatch) and never evaluates a NaN or an infinity against a
   tolerance.
 - **No repair, ever.** With `check_dim_order=False`, `assert_allclose`
   transposes dimensions to a canonical order. `sciresult` never transposes: a
@@ -91,9 +95,9 @@ sciresult.assert_close(actual, reference, rtol=1e-7, atol=1e-12)
 # raises ComparisonMismatch, whose message is the rendered report
 ```
 
-There is no third form, no boolean return, and no implicit truthiness: a
-report has no `__bool__`, so `if report:` raises `TypeError` and you are made to
-read `.status` explicitly.
+There is no third form, no boolean return, and no implicit truthiness:
+`ComparisonReport` defines `__bool__` to raise `TypeError`, so `if report:`
+fails and you must read `.status` explicitly.
 
 ## What it guarantees
 

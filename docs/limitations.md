@@ -211,10 +211,12 @@ that neither is mistaken for the other.
 
 ## Unverified claims
 
-Everything here was verified on the development machine and its dependency
-versions only. Not verified: other operating systems, other NumPy or Xarray
-versions, distributed or accelerator hardware, behaviour under memory pressure,
-and performance on any other machine.
+CI verifies the suite on Linux (`ubuntu-latest`), macOS (`macos-latest`), and
+Windows (`windows-latest`) across Python 3.11–3.13, against both the pinned
+minimum floor (`numpy==2.0.2`, `xarray==2025.1.2`) and current releases; see
+[release.md](release.md). Still unverified: distributed or accelerator hardware,
+behaviour under extreme memory pressure, and benchmark timings on any machine
+other than the one measured.
 
 ## See also
 

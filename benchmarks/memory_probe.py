@@ -177,6 +177,22 @@ if mode == "baseline":
         "peak_bytes": baseline,
         "input_bytes": input_bytes,
     }))
+elif mode == "xarray":
+    try:
+        xr.testing.assert_allclose(actual, reference, rtol=rtol, atol=atol)
+        xr_status = "match"
+    except AssertionError:
+        xr_status = "different"
+    peak = peak_rss_bytes()
+    print(json.dumps({
+        "mode": mode,
+        "scenario": scenario,
+        "elements": size,
+        "status": xr_status,
+        "baseline_bytes": baseline,
+        "peak_bytes": peak,
+        "input_bytes": input_bytes,
+    }))
 else:
     report = sciresult.compare(
         actual, reference, rtol=rtol, atol=atol, equal_nan=equal_nan, max_examples=cap
@@ -246,6 +262,7 @@ def measure(
     atol: float = 0.0,
     equal_nan: bool = False,
     cap: int = 5,
+    include_xarray: bool = True,
 ) -> dict[str, Any]:
     """Measure one scenario against an input-only baseline in separate processes."""
     settings = {"rtol": rtol, "atol": atol, "equal_nan": equal_nan, "cap": cap}
@@ -254,6 +271,10 @@ def measure(
     row = dict(measured)
     row["baseline_bytes"] = baseline["peak_bytes"]
     row["growth_bytes"] = max(0, measured["peak_bytes"] - baseline["peak_bytes"])
+    if include_xarray:
+        upstream = _run_child("xarray", scenario, size, **settings)
+        row["xr_peak_bytes"] = upstream["peak_bytes"]
+        row["xr_growth_bytes"] = max(0, upstream["peak_bytes"] - baseline["peak_bytes"])
     return row
 
 
@@ -284,7 +305,7 @@ def main() -> int:
 
     header = (
         f"{'scenario':<20}{'elements':>12}{'input MiB':>12}"
-        f"{'growth MiB':>13}{'ratio':>8}{'status':>12}"
+        f"{'sci MiB':>10}{'xr MiB':>10}{'sci/in':>8}{'status':>12}"
     )
     print(f"peak resident memory probe, {args.size:,} elements per scenario")
     print(header)
@@ -292,17 +313,17 @@ def main() -> int:
     for row in rows:
         input_mib = row["input_bytes"] / (1024 * 1024)
         growth_mib = row["growth_bytes"] / (1024 * 1024)
+        xr_mib = row.get("xr_growth_bytes", 0) / (1024 * 1024)
         ratio = row["growth_bytes"] / row["input_bytes"] if row["input_bytes"] else 0.0
         print(
             f"{row['scenario']:<20}{row['elements']:>12,}{input_mib:>12.1f}"
-            f"{growth_mib:>13.1f}{ratio:>8.2f}{row['status']:>12}"
+            f"{growth_mib:>10.1f}{xr_mib:>10.1f}{ratio:>8.2f}{row['status']:>12}"
         )
 
     print("\nNotes:")
-    print("- Every row uses two fresh interpreters with identical deterministic inputs:")
-    print("  one builds and touches the inputs only, the other also runs compare()")
-    print("  once and formats the report. No warm-up pass contaminates the high-water")
-    print("  mark of the measured process.")
+    print("- Every row uses fresh interpreters with identical deterministic inputs:")
+    print("  an input-only baseline, one running sciresult.compare() + format(),")
+    print("  and one running xr.testing.assert_allclose() at the same rtol/atol.")
     print("- Growth is the measured process's peak resident set above the input-only")
     print("  process's peak. Peak RSS is monotonic, so the value is an observed lower")
     print("  bound on the comparison's additional high-water mark; it is clipped at")

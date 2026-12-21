@@ -49,9 +49,19 @@ def compact_equal(
     return bool(np.all(equal))
 
 
-def upstream_assertion(actual: xr.DataArray, reference: xr.DataArray) -> None:
-    """What upstream Xarray offers today."""
-    xr.testing.assert_equal(actual, reference)
+def upstream_allclose(
+    actual: xr.DataArray, reference: xr.DataArray, rtol: float, atol: float
+) -> bool:
+    """Upstream ``xr.testing.assert_allclose`` at the same tolerances.
+
+    Returns ``True`` on match and ``False`` when ``AssertionError`` is raised so
+    both passing and failing paths are timed on identical inputs and tolerances.
+    """
+    try:
+        xr.testing.assert_allclose(actual, reference, rtol=rtol, atol=atol)
+    except AssertionError:
+        return False
+    return True
 
 
 def _scenario(
@@ -83,11 +93,7 @@ def _scenario(
     diagnostic = timed(run)
     render = timed(report.format)
     local = timed(lambda: compact_equal(actual, reference, rtol, atol, equal_nan))
-    try:
-        upstream_assertion(left, right)
-        upstream = timed(lambda: upstream_assertion(left, right))
-    except AssertionError:
-        upstream = float("nan")
+    upstream = timed(lambda: upstream_allclose(left, right, rtol, atol))
     return {
         "scenario": name,
         "elements": int(actual.size),
@@ -97,7 +103,7 @@ def _scenario(
         "format_s": render,
         "compact_s": local,
         "upstream_s": upstream,
-        "ratio_vs_compact": diagnostic / local if local > 0 else float("nan"),
+        "ratio_vs_upstream": diagnostic / upstream if upstream > 0 else float("nan"),
     }
 
 
@@ -163,8 +169,8 @@ def main() -> int:
     print(f"sciresult benchmark, numpy {np.__version__}, xarray {xr.__version__}")
     print(f"elements per scenario: {args.size:,}\n")
     header = (
-        f"{'scenario':<26}{'elements':>12}{'diagnostic':>13}{'format':>10}"
-        f"{'compact':>10}{'upstream':>10}{'ratio':>8}"
+        f"{'scenario':<26}{'elements':>12}{'compare':>11}{'format':>9}"
+        f"{'np.isclose':>12}{'xr.allclose':>13}{'vs xr':>8}"
     )
     print(header)
     print("-" * len(header))
@@ -174,9 +180,9 @@ def main() -> int:
         row = _scenario(name, actual, reference, rtol, atol, repeat=args.repeat)
         rows.append(row)
         print(
-            f"{row['scenario']:<26}{row['elements']:>12,}{row['diagnostic_s']:>13.4f}"
-            f"{row['format_s']:>10.4f}{row['compact_s']:>10.4f}"
-            f"{row['upstream_s']:>10.4f}{row['ratio_vs_compact']:>8.1f}"
+            f"{row['scenario']:<26}{row['elements']:>12,}{row['diagnostic_s']:>11.4f}"
+            f"{row['format_s']:>9.4f}{row['compact_s']:>12.4f}"
+            f"{row['upstream_s']:>13.4f}{row['ratio_vs_upstream']:>7.2f}x"
         )
 
     values, values_copy, coordinates = _coordinate_heavy(min(args.size, 200_000))
@@ -190,17 +196,17 @@ def main() -> int:
         coords=coordinates,
     )
     print(
-        f"{row['scenario']:<26}{row['elements']:>12,}{row['diagnostic_s']:>13.4f}"
-        f"{row['format_s']:>10.4f}{row['compact_s']:>10.4f}"
-        f"{row['upstream_s']:>10.4f}{row['ratio_vs_compact']:>8.1f}"
+        f"{row['scenario']:<26}{row['elements']:>12,}{row['diagnostic_s']:>11.4f}"
+        f"{row['format_s']:>9.4f}{row['compact_s']:>12.4f}"
+        f"{row['upstream_s']:>13.4f}{row['ratio_vs_upstream']:>7.2f}x"
     )
 
     print("\nNotes:")
-    print("- `diagnostic` is compare(); `format` renders the retained report text.")
-    print("- `compact` returns only a verdict, so it does no classification, ranking,")
-    print("  capping, label extraction, or rendering. Being slower is expected.")
-    print("- `upstream` is xr.testing.assert_equal and raises on any difference,")
-    print("  so it is only timed where the inputs match.")
+    print("- `compare` is sciresult.compare(); `format` renders report.format() separately.")
+    print("- `np.isclose` returns only a verdict on raw NumPy arrays (no coordinate,")
+    print("  attribute, classification, ranking, or report work).")
+    print("- `xr.allclose` is xr.testing.assert_allclose on the exact same DataArrays and")
+    print("  rtol/atol tolerances (catching AssertionError on mismatching scenarios).")
     print("- Candidate selection filters and partitions failing pairs per block in")
     print("  NumPy before constructing at most max_examples Candidate objects per")
     print("  block, so dense-failure and all-NaN workloads stay linear in element")

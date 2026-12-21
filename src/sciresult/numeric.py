@@ -211,12 +211,18 @@ def classify_block(
     # Without this mask a (nan, inf) pair would be counted both as a NaN-position
     # mismatch and as an infinity mismatch, so the categories would not partition the
     # population.
-    infinite = (np.isinf(actual) | np.isinf(reference)) & ~either_nan
-    both_infinite = np.isinf(actual) & np.isinf(reference)
+    actual_inf = np.isinf(actual)
+    reference_inf = np.isinf(reference)
+    infinite = (actual_inf | reference_inf) & ~either_nan
+    both_infinite = actual_inf & reference_inf
     matching_infinity = both_infinite & (actual == reference)
     infinity_mismatch = infinite & ~matching_infinity
 
     finite_mask = ~(either_nan | infinite)
+
+    finite_count = int(np.count_nonzero(finite_mask))
+    nan_pos_count = int(np.count_nonzero(nan_position))
+    inf_mismatch_count = int(np.count_nonzero(infinity_mismatch))
 
     if equal_nan:
         matching_nan_pairs = int(np.count_nonzero(both_nan))
@@ -225,23 +231,25 @@ def classify_block(
     else:
         matching_nan_pairs = 0
         rejected_nan_pairs = int(np.count_nonzero(both_nan))
-        nan_policy_positions = np.flatnonzero(both_nan)
+        nan_policy_positions = np.flatnonzero(both_nan) if rejected_nan_pairs else _EMPTY_POSITIONS
 
     counts = BlockCounts(
-        finite_pairs=int(np.count_nonzero(finite_mask)),
-        nan_position_mismatches=int(np.count_nonzero(nan_position)),
+        finite_pairs=finite_count,
+        nan_position_mismatches=nan_pos_count,
         matching_nan_pairs=matching_nan_pairs,
         rejected_nan_pairs=rejected_nan_pairs,
         matching_infinity_pairs=int(np.count_nonzero(matching_infinity)),
-        infinity_mismatches=int(np.count_nonzero(infinity_mismatch)),
+        infinity_mismatches=inf_mismatch_count,
     )
     return BlockClassification(
         counts=counts,
         finite_mask=finite_mask,
-        finite_positions=np.flatnonzero(finite_mask),
-        nan_position_positions=np.flatnonzero(nan_position),
+        finite_positions=np.flatnonzero(finite_mask) if finite_count else _EMPTY_POSITIONS,
+        nan_position_positions=np.flatnonzero(nan_position) if nan_pos_count else _EMPTY_POSITIONS,
         nan_policy_positions=nan_policy_positions,
-        infinity_positions=np.flatnonzero(infinity_mismatch),
+        infinity_positions=(
+            np.flatnonzero(infinity_mismatch) if inf_mismatch_count else _EMPTY_POSITIONS
+        ),
     )
 
 
@@ -529,6 +537,29 @@ def scan_numeric(
 def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator) -> None:
     size = int(block.actual.size)
     accumulator.add_size(size)
+    # Fast path for all-finite blocks: avoids NaN/Inf bitmasks, flatnonzero, and
+    # boolean-indexing copies while executing the identical binary64 operations.
+    if bool(np.all(np.isfinite(block.actual)) and np.all(np.isfinite(block.reference))):
+        accumulator.add_counts(
+            BlockCounts(
+                finite_pairs=size,
+                nan_position_mismatches=0,
+                matching_nan_pairs=0,
+                rejected_nan_pairs=0,
+                matching_infinity_pairs=0,
+                infinity_mismatches=0,
+            )
+        )
+        _scan_finite_values(
+            block,
+            None,
+            block.actual,
+            block.reference,
+            options=options,
+            accumulator=accumulator,
+        )
+        return
+
     classification = classify_block(block.actual, block.reference, equal_nan=options.equal_nan)
     accumulator.add_counts(classification.counts)
 
@@ -553,11 +584,30 @@ def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator
 
     finite_actual = block.actual[classification.finite_mask]
     finite_reference = block.reference[classification.finite_mask]
+    _scan_finite_values(
+        block,
+        classification.finite_positions,
+        finite_actual,
+        finite_reference,
+        options=options,
+        accumulator=accumulator,
+    )
+
+
+def _scan_finite_values(
+    block: BlockPair,
+    finite_positions: NDArray[np.intp] | None,
+    finite_actual: NDArray[np.float64],
+    finite_reference: NDArray[np.float64],
+    *,
+    options: Options,
+    accumulator: ScanAccumulator,
+) -> None:
     errors = finite_errors(finite_actual, finite_reference, rtol=options.rtol, atol=options.atol)
     accumulator.add_finite_failures(int(np.count_nonzero(errors.failure_mask)))
 
     max_local = int(np.argmax(errors.absolute_error))
-    maximum_position = int(classification.finite_positions[max_local])
+    maximum_position = max_local if finite_positions is None else int(finite_positions[max_local])
     accumulator.update_maximum(
         float(errors.absolute_error[max_local]), block.start + maximum_position
     )
@@ -566,7 +616,7 @@ def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator
         return
     _offer_finite_candidates(
         block,
-        classification.finite_positions,
+        finite_positions,
         finite_actual,
         finite_reference,
         errors=errors,
@@ -576,7 +626,7 @@ def _scan_block(block: BlockPair, options: Options, accumulator: ScanAccumulator
 
 def _offer_finite_candidates(
     block: BlockPair,
-    finite_positions: NDArray[np.intp],
+    finite_positions: NDArray[np.intp] | None,
     finite_actual: NDArray[np.float64],
     finite_reference: NDArray[np.float64],
     *,
@@ -619,11 +669,12 @@ def _offer_finite_candidates(
 
     for idx in selected_indices.tolist():
         local = int(fail_local[idx])
+        offset = local if finite_positions is None else int(finite_positions[local])
         score = float(scores[idx])
         accumulator.offer_candidate(
             Candidate(
                 kind=FailureKind.FINITE_TOLERANCE,
-                flat_index=block.start + int(finite_positions[local]),
+                flat_index=block.start + offset,
                 actual=float(finite_actual[local]),
                 reference=float(finite_reference[local]),
                 absolute_error=float(fail_abs[idx]),

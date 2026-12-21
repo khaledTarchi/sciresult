@@ -29,29 +29,29 @@ Neither blocks publication, and neither is a placeholder any more:
 
 ## Support matrix
 
-Verified on this machine on 2026-12-20.
+Verified locally on 2026-12-20 and in GitHub Actions CI across Linux, macOS,
+and Windows:
 
-| Component | Verified | Minimum declared |
-| --- | --- | --- |
-| Python | 3.12.10 (Windows) | 3.11 |
-| NumPy | 2.0.2 | 2.0 |
-| Xarray | 2026.9.0 | 2025.1.2 |
-| pytest | 8.4.2 | test extra |
-| Hypothesis | 6.168.3 | test extra |
-| Ruff | 0.16.1 | dev extra |
-| mypy | 2.3.0 | dev extra |
-| Hatchling | 1.32.4 | build backend |
+| Environment | Python | Dependencies | Status |
+| --- | --- | --- | --- |
+| Local (Windows 10) | 3.12.10 | NumPy 2.0.2, Xarray 2026.9.0 | Verified |
+| CI (`ubuntu-latest`) | 3.11, 3.12 | Pinned floor (`numpy==2.0.2`, `xarray==2025.1.2`) | Verified |
+| CI (`ubuntu-latest`) | 3.11, 3.12, 3.13 | Latest released | Verified |
+| CI (`macos-latest`) | 3.12 | Pinned floor and latest released | Verified |
+| CI (`windows-latest`) | 3.12 | Pinned floor and latest released | Verified |
+| CI (`ubuntu-latest`) | 3.12 | Isolated wheel/sdist build, `twine check --strict`, fresh install | Verified |
 
-The declared minimums are the oldest releases the suite is known to pass
-against. The floor is set by two behaviours the tests pin: the default integer
-width is platform-stable only from NumPy 2.0, and non-nanosecond temporal
-coordinate units survive construction only from Xarray 2025.1.2. The CI matrix
-pins `numpy==2.0.2` and `xarray==2025.1.2`, the oldest releases the suite has
-been executed against, for its lowest job, so the floor is exercised on every
-run.
+Local tool versions used for development checks: pytest 8.4.2, Hypothesis
+6.168.3, Ruff 0.16.1, mypy 2.3.0, Hatchling 1.32.4.
 
-Not verified at all: Linux, macOS, non-x86-64 platforms, distributed arrays,
-accelerator hardware, and behaviour under memory pressure.
+The declared minimums (`python>=3.11`, `numpy>=2.0`, `xarray>=2025.1.2`) are
+the oldest releases the suite is known to pass against. The floor is set by two
+behaviours the tests pin: the default integer width is platform-stable only
+from NumPy 2.0, and non-nanosecond temporal coordinate units survive
+construction only from Xarray 2025.1.2.
+
+Still unverified: distributed or accelerator hardware, behaviour under extreme
+memory pressure, and benchmark timings on machines other than the one measured.
 
 ## Commands
 
@@ -117,7 +117,7 @@ Results at the time of writing, on 2026-12-20:
 | wheel contents | package plus `py.typed`; no `tests/`, `benchmarks/`, or `docs/` |
 | sdist contents | 47 entries: `src/`, all 5 `docs/`, 9 test modules with 8 fixtures, both benchmarks, and the root files (`README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CITATION.cff`, `LICENSE`, `pyproject.toml`) |
 | scratch files in artifacts | none; `**/*.bin` is excluded and the memory probe cleans up after itself |
-| clean-environment wheel install | verified: `py.typed` present, fresh-interpreter `compare()` works, no `__bool__` |
+| clean-environment wheel install | verified: `py.typed` present, fresh-interpreter `compare()` works, `bool(report)` raises `TypeError` |
 | full suite against the installed wheel | 526 passed, 1 skipped, run from outside the source tree with `src/` off the path |
 
 `--no-isolation` reuses the already-installed build backend instead of creating
@@ -185,42 +185,45 @@ $ python benchmarks/compare_arrays.py --size 300000
 $ python benchmarks/memory_probe.py --size 1000000
 ```
 
-Measured on this machine, 2026-12-20, NumPy 2.0.2 and Xarray 2026.9.0, minimum
-of 3 runs. **These are local observations, not performance claims.**
+Measured on this machine, 2026-12-21, NumPy 2.0.2 and Xarray 2026.9.0, minimum
+of 3 runs, comparing `sciresult.compare()` (`compare`), `report.format()`
+(`format`), raw NumPy `np.isclose` verdict-only (`np.isclose`), and upstream
+`xr.testing.assert_allclose` at identical `rtol`/`atol` tolerances (`xr.allclose`).
+**These are local observations, not performance claims.**
 
-| Scenario | Diagnostic (s) | Verdict-only (s) | Upstream (s) |
-| --- | --- | --- | --- |
-| successful scan | 0.0174 | 0.0067 | 0.0010 |
-| sparse finite failures | 0.0175 | 0.0084 | not applicable, raises |
-| dense finite failures | 0.0237 | 0.0066 | not applicable, raises |
-| many equal-score failures | 0.0237 | 0.0070 | not applicable, raises |
-| all NaN | 0.0025 | 0.0072 | 0.0010 |
-| mixed nonfinite | 0.0180 | 0.0071 | not applicable, raises |
-| zero allowance | 0.0254 | 0.0080 | not applicable, raises |
-| Fortran layout | 0.0183 | 0.0078 | 0.0013 |
-| reversed layout | 0.0220 | 0.0084 | 0.0015 |
-| noncontiguous layout | 0.0108 | 0.0039 | 0.0007 |
-| coordinate-heavy | 0.0187 | 0.0075 | 0.0036 |
+| Scenario | `compare` (s) | `format` (s) | `np.isclose` (s) | `xr.allclose` (s) |
+| --- | --- | --- | --- | --- |
+| successful scan | 0.0069 | 0.0000 | 0.0073 | 0.0087 |
+| sparse finite failures | 0.0076 | 0.0001 | 0.0071 | 0.0160 |
+| dense finite failures | 0.0129 | 0.0001 | 0.0076 | 0.0165 |
+| many equal-score failures | 0.0186 | 0.0001 | 0.0084 | 0.0240 |
+| all NaN | 0.0043 | 0.0001 | 0.0105 | 0.0111 |
+| mixed nonfinite | 0.0271 | 0.0002 | 0.0108 | 0.0283 |
+| zero allowance | 0.0228 | 0.0002 | 0.0106 | 0.0233 |
+| Fortran layout | 0.0110 | 0.0001 | 0.0120 | 0.0126 |
+| reversed layout | 0.0125 | 0.0001 | 0.0105 | 0.0120 |
+| noncontiguous layout (150k) | 0.0059 | 0.0001 | 0.0062 | 0.0056 |
+| coordinate-heavy (200k) | 0.0127 | 0.0001 | 0.0065 | 0.0663 |
 
-The verdict-only column returns a Boolean and does no classification, ranking,
-capping, label extraction, or rendering. It is expected to be faster, and the
-library is not designed to beat it. The upstream column is
-`xarray.testing.assert_equal`, which raises on any difference, so it is timed
-only where the inputs match; the comparison against it is a sanity check on the
-benchmark, not a claim of superiority.
+`np.isclose` operates on raw NumPy arrays and returns only a verdict, with no
+coordinate checks, attribute guards, classification, ranking, or report
+construction. `xr.testing.assert_allclose` runs on the exact same `DataArray`
+objects and tolerances, catching `AssertionError` on mismatching scenarios.
 
 Memory, from `memory_probe.py` at 1,000,000 elements (15.3 MiB of input across
-both operands). Each scenario is built twice in two fresh subprocesses: one
-process builds and touches the inputs only, and the other also runs one
-comparison and formats its report. Growth is the measured process's peak
-resident set above the input-only process's peak.
+both operands). Each scenario runs in three fresh subprocesses: an input-only
+baseline, one running `sciresult.compare()` + `format()`, and one running
+`xr.testing.assert_allclose()` at the same tolerances.
 
-| Scenario | Growth over input-only baseline |
-| --- | --- |
-| successful scan | 3.5 MiB, under 25% of input |
-| sparse failures | 4.0 MiB |
-| dense failures | 6.6 MiB |
-| all NaN | 1.1 MiB |
+| Scenario | `sciresult` growth | `xr.assert_allclose` growth |
+| --- | --- | --- |
+| match | 2.0 MiB (0.13x input) | 22.6 MiB |
+| sparse failures | 2.2 MiB (0.15x input) | 22.9 MiB |
+| dense failures | 4.8 MiB (0.32x input) | 22.9 MiB |
+| all NaN | 0.4 MiB (0.03x input) | 22.3 MiB |
+| mixed nonfinite | 4.0 MiB (0.26x input) | 22.8 MiB |
+| coordinate-heavy | 3.6 MiB (0.24x input) | 30.9 MiB |
+| memmap | 2.3 MiB (0.15x input) | 23.2 MiB |
 
 Growth tracks the scan block and its temporaries rather than the array size.
 Because peak resident set is monotonic, the figure is an observed lower bound on
